@@ -51,7 +51,7 @@ cargo test -p alolinux-cli --test e2e -- --ignored --test-threads=1
 - [ ] Ajustar `echo_tail_ms` e latência com fone real
 - [ ] Jitter buffer e ptime
 - [ ] Repetir o teste de ouvido com o headset da empresa (Poly Blackwire C3210, microfone com cancelamento de ruído): provável ganho maior que qualquer algoritmo, porque o microfone direcional capta quase só a boca
-- [ ] Comparar com o Linphone no mesmo ambiente (exige o Linphone e o usuário)
+- [ ] Comparar com o Linphone no mesmo ambiente. **Adiado a pedido do usuário.** Pendência conhecida: o Linphone (AppImage 6.2.5, em `~/Downloads`) não registra no Asterisk de teste porque tenta abrir a UDP 5060 no início, e o Asterisk em `network_mode: host` já a ocupa (`udp bind() failed for ::0 port 5060`). Saídas: o Linphone usar porta UDP aleatória (`sip_udp_port=-1` no `~/.config/linphone/linphonerc`, editado com o app fechado) ou rodar o Asterisk em outra porta. Senha do ramal 1002: `teste1002`
 
 ### Resultados da medição sintética (dB; negativo = reduziu)
 
