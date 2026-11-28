@@ -97,7 +97,7 @@ impl Session {
         config: Config,
         opts: SessionOptions,
     ) -> Result<(Session, Receiver<Event>), SessionError> {
-        let password = config.password()?;
+        let password = crate::secrets::resolve_password_system(&config)?;
         let (echo, echo_tail_ms) = echo_settings(&config.audio, &opts);
         let ep_cfg = EndpointConfig {
             transport: map_transport(config.account.transport),
@@ -181,6 +181,17 @@ impl Session {
     pub fn audio_devices(&self) -> Result<Vec<AudioDevice>, SessionError> {
         Ok(self.endpoint.audio_devices()?)
     }
+}
+
+/// Lista os dispositivos de áudio sem uma sessão. Só funciona se NÃO houver outro
+/// `Endpoint` ativo no processo (o pjsua só admite um); com o `Backend` rodando, use o
+/// evento `BackendEvent::AudioDevices`.
+pub fn enumerate_audio_devices() -> Result<Vec<pjsua::AudioDevice>, SessionError> {
+    let (ep, _events) = Endpoint::new(EndpointConfig {
+        null_audio: true,
+        ..Default::default()
+    })?;
+    Ok(ep.audio_devices()?)
 }
 
 #[cfg(test)]

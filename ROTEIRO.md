@@ -74,6 +74,8 @@ Conclusões e limites:
 
 ## Fase 4 — Interface GTK4 (libadwaita)
 
+**Defeito encontrado e corrigido nesta fase:** a primeira versão guardava a senha no chaveiro na thread da janela; com o chaveiro travado (serviço esperando destravar), a interface inteira congelou por mais de um minuto. Agora o chaveiro roda em outra thread com limite de 10 s. Regra: nenhuma chamada que possa bloquear (D-Bus, chaveiro, DNS, disco lento) na thread da interface.
+
 Base testável fora da janela (`alolinux-core`): `Backend` (thread dona da sessão; comandos e eventos por canais, a interface nunca bloqueia) e `CallModel` (máquina de estados da chamada, com 12 testes unitários).
 
 - [x] Janela principal: discador (teclado na tela e digitação + Enter), status do registro, tela de chamada (nome, cronômetro, mudo, teclado DTMF, desligar)
@@ -84,9 +86,9 @@ Base testável fora da janela (`alolinux-core`): `Backend` (thread dona da sess�
 - [x] **Notificação do desktop** de chamada recebida, com botões Atender/Recusar (`gio::Notification`). **Verificada no GNOME/Wayland em 2026-11-28**, atendendo pela notificação. Requisito: o GNOME só mostra notificações de apps com um `.desktop` de mesmo id (`io.github.pedrohmartini.SuperAloLinux`); sem ele, a notificação é descartada em silêncio. O arquivo está em `data/`; para desenvolvimento, `scripts/dev-desktop.sh install|remove` instala uma cópia oculta (`NoDisplay=true`) em `~/.local/share/applications`. A instalação definitiva é da Fase 7
 - [x] Teste no **Wayland do GNOME** (sessão real do usuário, 2026-11-28): janela, chamada recebida e notificação funcionaram. Ainda não verificado de ouvido: o áudio da chamada pela janela (só o eco 600 pela CLI foi ouvido)
 - [ ] Toque de chamada (som) para chamadas recebidas
-- [ ] Janela de configurações: conta, codecs, dispositivos de áudio, eco/ruído
-- [ ] Senha no keyring do sistema (hoje: `ALOLINUX_PASSWORD` ou `config.toml`)
-- [ ] Primeira execução sem `config.toml` (hoje a janela mostra o erro de configuração)
+- [x] Janela de configurações (menu ☰ ou `Ctrl+,`): conta, dispositivos de áudio (só os utilizáveis; aviso para `hw:`/`plughw:`), eco/ruído, codecs (liga/desliga; a ordem de preferência é fixa, sem arrastar) e rede. Salvar grava o `config.toml` (600) e **reinicia a sessão SIP** sem fechar o programa; bloqueado durante uma chamada. Verificada em X11 virtual; **não verificada no seu Wayland**, e o aviso de hardware direto só tem teste unitário (não havia dispositivo `hw:` livre)
+- [x] Senha no chaveiro do sistema (Secret Service, crate `keyring` em Rust puro, sem pacote novo). Ordem de busca: `config.toml` → `ALOLINUX_PASSWORD` → chaveiro. Se o chaveiro falhar ou não responder em 10 s, a senha fica no `config.toml` (600) e o usuário é avisado. `ALOLINUX_KEYRING=off` desliga o chaveiro. **Verificado:** ida e volta no chaveiro REAL do GNOME (teste do core) e o plano B pela interface. **Não verificado:** o caminho feliz "chaveiro responde" pela interface
+- [x] Primeira execução sem `config.toml`: as configurações abrem sozinhas (coberto por `scripts/ui-smoke.sh`, cenário E)
 
 ## Fase 5 — Recursos de PBX
 

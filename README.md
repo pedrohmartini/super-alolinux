@@ -21,7 +21,7 @@ cargo build --release
 export ALOLINUX_PASSWORD='senha-do-ramal'
 ./target/release/super-alolinux          # usa ~/.config/super-alolinux/config.toml
 ```
-Digite o número (ou use o teclado) e `Enter`. Ainda não há tela de configurações: edite o `config.toml` (veja abaixo).
+Digite o número (ou use o teclado) e `Enter`. Na primeira execução a tela de **Configurações** abre sozinha (depois: menu ☰ ou `Ctrl+,`): preencha servidor, ramal e senha e clique em Salvar. A senha vai para o chaveiro do sistema (GNOME Keyring); sem chaveiro, ela fica no `config.toml` com permissão 600. `ALOLINUX_KEYRING=off` desliga o chaveiro.
 
 ## Uso (linha de comando)
 

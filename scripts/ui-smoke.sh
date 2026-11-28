@@ -39,6 +39,13 @@ cli() { # ramal senha log args...
   local ext=$1 pass=$2 log=$3; shift 3
   ALOLINUX_PASSWORD=$pass "$CLI" -c "$TMP/$ext.toml" run --null-audio "$@" > "$log" 2>&1 &
 }
+wait_file() { for _ in $(seq $(( $2 * 4 ))); do [ -s "$1" ] && return 0; sleep 0.25; done; return 1; }
+wait_contact() { # ramal segundos
+  for _ in $(seq $(( $2 * 2 ))); do
+    docker exec alolinux-asterisk asterisk -rx 'pjsip show contacts' 2>/dev/null | grep -q "Contact:  $1/" && return 0
+    sleep 0.5
+  done; return 1
+}
 wait_for() { # arquivo texto segundos
   for _ in $(seq $(( $3 * 4 ))); do has "$1" "$2" && return 0; sleep 0.25; done; return 1
 }
@@ -88,6 +95,25 @@ click 372 28                                      # fecha a janela
 check "1002 viu o desligamento limpo" wait_for "$TMP/caller3.log" "DISCONNECTED (200" 10
 sleep 2
 check "a interface encerrou" bash -c '! pgrep -x super-alolinux >/dev/null'
+
+echo "== E) primeira execução: configurar pela tela, salvar e registrar (ramal 1002)"
+NEW="$TMP/novo/config.toml"
+GDK_BACKEND=x11 GSK_RENDERER=cairo LIBGL_ALWAYS_SOFTWARE=1 ALOLINUX_KEYRING=off \
+  dbus-run-session -- "$GUI" --config "$NEW" --null-audio > "$TMP/gui2.log" 2>&1 &
+sleep 6; shot 07-first-run
+click 150 184; xdotool type --delay 50 "127.0.0.1"
+click 150 239; xdotool type --delay 50 "1002"
+click 150 294; xdotool type --delay 50 "teste1002"
+click 150 349; xdotool type --delay 50 "Teste Dois"
+shot 08-first-run-filled
+click 347 57                                         # Salvar
+check "config.toml criado" wait_file "$NEW" 15
+check "permissão 600 (modo: $(stat -c %a "$NEW" 2>/dev/null))" test "$(stat -c %a "$NEW" 2>/dev/null)" = "600"
+check "servidor e ramal gravados" bash -c "grep -q 'server = \"127.0.0.1\"' '$NEW' && grep -q 'username = \"1002\"' '$NEW'"
+check "senha no arquivo (chaveiro desativado)" grep -q 'password = "teste1002"' "$NEW"
+check "o ramal 1002 registrou no Asterisk" wait_contact 1002 20
+shot 09-first-run-registered
+click 372 28; sleep 2
 
 echo
 [ $fail -eq 0 ] && echo "TUDO OK (capturas em $OUT)" || echo "HOUVE FALHAS (capturas em $OUT, logs em $TMP)"

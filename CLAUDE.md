@@ -35,6 +35,8 @@ super-alolinux/
 - **Threads e callbacks do PJSIP:** os callbacks (`on_incoming_call`, `on_reg_state2`, `on_call_state`, `on_call_media_state`, `on_dtmf_digit2`) rodam em threads do PJSIP. Eles **só enviam eventos para um canal** (`mpsc`) e nunca tocam na UI nem bloqueiam. A API do pjsua é thread-safe: cada método do `Endpoint` registra a thread chamadora (`pj_thread_register`) se preciso, então não há thread dedicada de comandos. Só pode existir um `Endpoint` por processo.
 - `alolinux-core` é a API que CLI e GTK usam: `Session` (síncrona), `Backend` (thread + canais, para a GUI) e `CallModel` (estado puro, testável). A GUI só desenha o `CallModel`; lógica de estado não vai para os widgets.
 - GTK: versões mínimas das distros-alvo (Ubuntu 24.04: GTK 4.14, libadwaita 1.5) → crates `gtk4 0.10` (`v4_14`) e `libadwaita 0.8` (`v1_5`); não usar API mais nova.
+- **Nunca bloqueie a thread da interface** (GTK): chaveiro/Secret Service, D-Bus, DNS, disco e o pjsua podem demorar dezenas de segundos. Use thread própria + canal (`async_channel`) e um limite de tempo. (Isso já congelou a janela uma vez: ver ROTEIRO, Fase 4.)
+- Senha: busca `config.toml` → `ALOLINUX_PASSWORD` → chaveiro; `ALOLINUX_KEYRING=off` desliga o chaveiro (usado em testes automáticos).
 - Nunca use `pkill -f <padrão>` em comandos de teste: ele casa com a própria linha de comando do shell. Use `pkill -x <nome>`.
 - eles não falam com `pjsua-sys`.
 - Todo `unsafe` fica em `pjsua-sys`/`pjsua`. `core`, `cli` e `ui` usam só a API segura.

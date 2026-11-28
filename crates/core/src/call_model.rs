@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Registration {
+    /// Ainda não há conta configurada (primeira execução).
+    NotConfigured,
     /// Iniciando a sessão ou aguardando a resposta do servidor.
     Connecting,
     Registered,
@@ -132,7 +134,7 @@ impl CallModel {
     pub fn apply(&mut self, ev: &BackendEvent, now: Instant) -> Vec<Notice> {
         let mut notices = Vec::new();
         match ev {
-            BackendEvent::Started => {}
+            BackendEvent::Started | BackendEvent::AudioDevices(_) => {}
             BackendEvent::StartFailed(msg) => {
                 self.registration = Registration::StartFailed(msg.clone());
             }
@@ -253,6 +255,7 @@ fn status_text(code: u16) -> String {
 /// Texto de status do registro para a interface.
 pub fn registration_text(r: &Registration, username: &str) -> String {
     match r {
+        Registration::NotConfigured => "Configure sua conta para começar".into(),
         Registration::Connecting => "Conectando…".into(),
         Registration::Registered => format!("Registrado como {username}"),
         Registration::Failed { code, reason } if *code != 0 => {
@@ -362,6 +365,10 @@ mod tests {
         let t0 = Instant::now();
         let mut m = CallModel::new();
         assert_eq!(registration_text(&m.registration, "1001"), "Conectando…");
+        assert_eq!(
+            registration_text(&Registration::NotConfigured, ""),
+            "Configure sua conta para começar"
+        );
         m.apply(&reg(true), t0);
         assert_eq!(
             registration_text(&m.registration, "1001"),

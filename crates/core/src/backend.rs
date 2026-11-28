@@ -3,7 +3,7 @@
 
 use crate::config::Config;
 use crate::session::{Session, SessionOptions};
-use pjsua::{CallId, CallState, Event};
+use pjsua::{AudioDevice, CallId, CallState, Event};
 use std::sync::mpsc::{channel, Sender};
 use std::thread::JoinHandle;
 
@@ -23,6 +23,8 @@ pub enum Command {
 pub enum BackendEvent {
     /// Sessão SIP iniciada (o registro no servidor chega depois, como `Sip(Registration)`).
     Started,
+    /// Dispositivos de áudio disponíveis (enviado logo após `Started`).
+    AudioDevices(Vec<AudioDevice>),
     StartFailed(String),
     Sip(Event),
     /// O discado foi aceito pelo PJSIP.
@@ -74,6 +76,9 @@ impl Backend {
                     }
                 });
                 on_event(BackendEvent::Started);
+                if let Ok(devices) = session.audio_devices() {
+                    on_event(BackendEvent::AudioDevices(devices));
+                }
                 while let Ok(msg) = rx.recv() {
                     match msg {
                         Msg::Shutdown => break,

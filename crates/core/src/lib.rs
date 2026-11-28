@@ -3,6 +3,7 @@
 pub mod backend;
 pub mod call_model;
 pub mod config;
+pub mod secrets;
 pub mod session;
 
 pub use backend::{Backend, BackendEvent, Command};
@@ -11,5 +12,5 @@ pub use call_model::{
     CallModel, Direction, Notice, Registration,
 };
 pub use config::{Config, ConfigError, EchoCanceller};
-pub use pjsua::CallId;
-pub use session::{Session, SessionError, SessionOptions};
+pub use pjsua::{AudioDevice, CallId};
+pub use session::{enumerate_audio_devices, Session, SessionError, SessionOptions};

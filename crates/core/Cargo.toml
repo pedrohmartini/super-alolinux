@@ -9,6 +9,7 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+keyring = { version = "3", default-features = false, features = ["async-secret-service", "crypto-rust", "async-io"] }
 pjsua.workspace = true
 serde = { version = "1.0.229", features = ["derive"] }
 toml = "1.0.7"

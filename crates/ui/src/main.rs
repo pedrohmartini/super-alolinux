@@ -1,9 +1,10 @@
 //! Super AloLinux: softphone SIP (GTK4 + libadwaita).
 
 mod app;
+mod settings;
 
 use adw::prelude::*;
-use alolinux_core::config::{self, Config};
+use alolinux_core::config::{self, Config, ConfigError};
 use alolinux_core::SessionOptions;
 use clap::Parser;
 use std::cell::RefCell;
@@ -29,9 +30,17 @@ struct Args {
 fn main() -> gtk::glib::ExitCode {
     let args = Args::parse();
     let path = args.config.clone().or_else(config::default_path);
-    let loaded = match &path {
-        Some(p) => Config::load(p).map_err(|e| e.to_string()),
-        None => Err("não foi possível determinar o caminho da configuração".to_string()),
+    let startup = match &path {
+        Some(p) => match Config::load(p) {
+            Ok(c) => app::Startup::Ready(c),
+            Err(ConfigError::Io(_, e)) if e.kind() == std::io::ErrorKind::NotFound => {
+                app::Startup::Missing
+            }
+            Err(e) => app::Startup::Broken(format!("{e}\nArquivo: {}", p.display())),
+        },
+        None => app::Startup::Broken(
+            "não foi possível determinar o caminho da configuração".to_string(),
+        ),
     };
     let opts = SessionOptions {
         log_level: 1 + args.verbose.min(4) as u32,
@@ -52,7 +61,7 @@ fn main() -> gtk::glib::ExitCode {
                 existing.present();
                 return;
             }
-            let app = app::App::new(application, loaded.clone(), path.clone(), opts.clone());
+            let app = app::App::new(application, startup.clone(), path.clone(), opts.clone());
             app.present();
             *holder.borrow_mut() = Some(app);
         });

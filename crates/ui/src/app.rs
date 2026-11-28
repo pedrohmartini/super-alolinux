@@ -1,9 +1,14 @@
 //! Janela principal: estado (CallModel) → widgets. Toda a lógica de estado fica no `core`.
 
+use crate::settings::{self, SavedSettings, SettingsHandle};
 use adw::prelude::*;
+use alolinux_core::secrets::{
+    apply_saved_settings as settings_store, secret_key, SecretStore, SystemKeyring,
+};
 use alolinux_core::{
-    call_ended_text, call_state_text, registration_text, Backend, BackendEvent, CallId, CallModel,
-    Command, Config, Notice, Registration, SessionOptions,
+    call_ended_text, call_state_text, enumerate_audio_devices, registration_text, AudioDevice,
+    Backend, BackendEvent, CallId, CallModel, Command, Config, Notice, Registration,
+    SessionOptions,
 };
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
@@ -13,6 +18,9 @@ use std::time::Instant;
 
 const KEYS: [&str; 12] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#"];
 const NOTIFICATION_ID: &str = "incoming-call";
+
+/// Conclui o salvamento: recebe o resultado do chaveiro (`None` = ainda sem resposta).
+type FinishSave = dyn Fn(Option<Result<(), String>>);
 
 struct Widgets {
     window: adw::ApplicationWindow,
@@ -36,11 +44,30 @@ struct Widgets {
     dial_keypad: gtk::Grid,
 }
 
+/// Como o aplicativo começou, em relação ao `config.toml`.
+#[derive(Clone)]
+pub enum Startup {
+    Ready(Config),
+    /// Primeira execução: o arquivo não existe.
+    Missing,
+    /// O arquivo existe, mas não pôde ser lido/validado.
+    Broken(String),
+}
+
 pub struct App {
     app: adw::Application,
-    username: String,
+    path: Option<PathBuf>,
+    opts: SessionOptions,
+    config: RefCell<Option<Config>>,
+    startup_error: RefCell<Option<String>>,
     model: RefCell<CallModel>,
-    backend: Option<Backend>,
+    backend: RefCell<Option<Backend>>,
+    /// Identifica a sessão atual: eventos de sessões antigas (antes de salvar as
+    /// configurações) são descartados.
+    generation: Cell<u64>,
+    tx: async_channel::Sender<(u64, BackendEvent)>,
+    audio_devices: RefCell<Vec<AudioDevice>>,
+    settings: RefCell<Option<SettingsHandle>>,
     dial_pending: Cell<bool>,
     /// Chamada recebida que o usuário acabou de recusar (para a frase do aviso).
     declined: Cell<Option<CallId>>,
@@ -54,50 +81,45 @@ impl App {
 
     pub fn new(
         application: &adw::Application,
-        config: Result<Config, String>,
+        startup: Startup,
         path: Option<PathBuf>,
         opts: SessionOptions,
     ) -> Rc<App> {
         load_css();
         let w = build_widgets(application);
-        let username = config
-            .as_ref()
-            .map(|c| c.account.username.clone())
-            .unwrap_or_default();
-
-        let (tx, rx) = async_channel::unbounded::<BackendEvent>();
-        let backend = config.as_ref().ok().map(|cfg| {
-            Backend::spawn(cfg.clone(), opts, move |ev| {
-                let _ = tx.send_blocking(ev);
-            })
-        });
+        let (tx, rx) = async_channel::unbounded::<(u64, BackendEvent)>();
+        let (config, startup_error, first_run) = match startup {
+            Startup::Ready(c) => (Some(c), None, false),
+            Startup::Missing => (None, None, true),
+            Startup::Broken(msg) => (None, Some(msg), false),
+        };
 
         let app = Rc::new(App {
             app: application.clone(),
-            username,
+            path,
+            opts,
+            config: RefCell::new(config),
+            startup_error: RefCell::new(startup_error),
             model: RefCell::new(CallModel::new()),
-            backend,
+            backend: RefCell::new(None),
+            generation: Cell::new(0),
+            tx,
+            audio_devices: RefCell::new(Vec::new()),
+            settings: RefCell::new(None),
             dial_pending: Cell::new(false),
             declined: Cell::new(None),
             w,
         });
-
-        if let Err(msg) = &config {
-            let hint = path
-                .map(|p| format!("Arquivo: {}", p.display()))
-                .unwrap_or_default();
-            app.model.borrow_mut().registration =
-                Registration::StartFailed(format!("{msg}\n{hint}"));
-        }
         app.wire();
-        app.render();
+        app.start_backend();
 
         // Eventos do backend → thread principal do GTK.
         let weak = Rc::downgrade(&app);
         glib::spawn_future_local(async move {
-            while let Ok(ev) = rx.recv().await {
+            while let Ok((generation, ev)) = rx.recv().await {
                 match weak.upgrade() {
-                    Some(app) => app.on_event(ev),
+                    Some(app) if app.generation.get() == generation => app.on_event(ev),
+                    Some(_) => {} // evento de uma sessão antiga
                     None => break,
                 }
             }
@@ -111,11 +133,74 @@ impl App {
             }
             None => glib::ControlFlow::Break,
         });
+        // Primeira execução: abre as configurações.
+        if first_run {
+            let weak = Rc::downgrade(&app);
+            glib::idle_add_local_once(move || {
+                if let Some(app) = weak.upgrade() {
+                    app.open_settings();
+                }
+            });
+        }
         app
     }
 
+    fn username(&self) -> String {
+        self.config
+            .borrow()
+            .as_ref()
+            .map(|c| c.account.username.clone())
+            .unwrap_or_default()
+    }
+
+    /// Inicia uma sessão nova com a configuração atual (ou mostra "não configurado").
+    fn start_backend(&self) {
+        let generation = self.generation.get() + 1;
+        self.generation.set(generation);
+        *self.model.borrow_mut() = CallModel::new();
+        self.dial_pending.set(false);
+        self.declined.set(None);
+        match self.config.borrow().clone() {
+            Some(cfg) => {
+                let tx = self.tx.clone();
+                *self.backend.borrow_mut() =
+                    Some(Backend::spawn(cfg, self.opts.clone(), move |ev| {
+                        let _ = tx.send_blocking((generation, ev));
+                    }));
+            }
+            None => {
+                self.model.borrow_mut().registration = match self.startup_error.borrow().clone() {
+                    Some(msg) => Registration::StartFailed(msg),
+                    None => Registration::NotConfigured,
+                };
+            }
+        }
+        self.render();
+    }
+
+    /// Encerra a sessão atual (em outra thread: o PJSIP demora a cancelar o registro) e
+    /// inicia uma nova. O pjsua só admite uma sessão por vez, então espera a antiga terminar.
+    fn restart_backend(self: &Rc<Self>) {
+        let old = self.backend.borrow_mut().take();
+        self.generation.set(self.generation.get() + 1); // descarta eventos da sessão antiga
+        self.model.borrow_mut().registration = Registration::Connecting;
+        self.render();
+        let (done_tx, done_rx) = async_channel::bounded::<()>(1);
+        std::thread::spawn(move || {
+            drop(old);
+            let _ = done_tx.send_blocking(());
+        });
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let _ = done_rx.recv().await;
+            if let Some(app) = weak.upgrade() {
+                app.start_backend();
+            }
+        });
+    }
+
     fn send(&self, cmd: Command) {
-        if let Some(b) = &self.backend {
+        if let Some(b) = self.backend.borrow().as_ref() {
             b.send(cmd);
         }
     }
@@ -181,9 +266,176 @@ impl App {
         }
     }
 
+    // ----------------------------------------------------------- configurações
+
+    /// Texto sobre onde a senha está (para o diálogo). Não consulta o chaveiro: a chamada
+    /// pode travar, e esta função roda na thread da interface.
+    fn password_note(&self) -> String {
+        let in_file = self
+            .config
+            .borrow()
+            .as_ref()
+            .and_then(|c| c.account.password.clone())
+            .is_some_and(|p| !p.is_empty());
+        if in_file {
+            "A senha está no config.toml. Digite uma nova para guardá-la no chaveiro do sistema."
+        } else {
+            "A senha fica no chaveiro do sistema. Deixe em branco para manter a atual."
+        }
+        .into()
+    }
+
+    fn open_settings(self: &Rc<Self>) {
+        if let Some(h) = self.settings.borrow().as_ref() {
+            h.present(&self.w.window);
+            return;
+        }
+        let initial = self
+            .config
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| Config::new("", ""));
+        let devices = self.audio_devices.borrow().clone();
+        let weak = Rc::downgrade(self);
+        let handle =
+            settings::open(
+                initial,
+                &devices,
+                &self.password_note(),
+                move |saved| match weak.upgrade() {
+                    Some(app) => app.save_settings(saved),
+                    None => Err("o aplicativo está encerrando".into()),
+                },
+            );
+        let weak = Rc::downgrade(self);
+        handle.on_closed(move || {
+            if let Some(app) = weak.upgrade() {
+                app.settings.borrow_mut().take();
+            }
+        });
+        handle.present(&self.w.window);
+        *self.settings.borrow_mut() = Some(handle);
+
+        // Sem sessão ativa (primeira execução ou falha ao iniciar), ninguém enviará a lista
+        // de dispositivos: enumera em outra thread (leva cerca de 1 s).
+        let no_session = self.backend.borrow().is_none()
+            || matches!(
+                self.model.borrow().registration,
+                Registration::StartFailed(_)
+            );
+        if devices.is_empty() && no_session {
+            let (tx, rx) = async_channel::bounded(1);
+            std::thread::spawn(move || {
+                let _ = tx.send_blocking(enumerate_audio_devices().ok());
+            });
+            let weak = Rc::downgrade(self);
+            glib::spawn_future_local(async move {
+                if let (Ok(Some(list)), Some(app)) = (rx.recv().await, weak.upgrade()) {
+                    *app.audio_devices.borrow_mut() = list.clone();
+                    if let Some(h) = app.settings.borrow().as_ref() {
+                        h.set_devices(&list);
+                    }
+                }
+            });
+        }
+    }
+
+    /// Valida o que dá na hora, guarda a senha no chaveiro EM OUTRA THREAD (com limite de
+    /// tempo), grava o `config.toml` e reinicia a sessão SIP. O resultado vem por avisos.
+    fn save_settings(self: &Rc<Self>, saved: SavedSettings) -> Result<String, String> {
+        if self.model.borrow().call.is_some() {
+            return Err("Termine a chamada antes de salvar.".into());
+        }
+        let path = self
+            .path
+            .clone()
+            .ok_or("Não foi possível determinar onde gravar o config.toml.")?;
+        let SavedSettings {
+            config: cfg,
+            password,
+        } = saved;
+        let previous = self
+            .config
+            .borrow()
+            .as_ref()
+            .and_then(|c| c.account.password.clone());
+
+        // 1) chaveiro, fora da thread da interface
+        let (tx, rx) = async_channel::bounded::<Result<(), String>>(1);
+        match &password {
+            Some(pw) => {
+                let (key, pw) = (secret_key(&cfg), pw.clone());
+                std::thread::spawn(move || {
+                    let _ = tx.send_blocking(SystemKeyring::new().set(&key, &pw));
+                });
+            }
+            None => drop(tx),
+        }
+
+        // 2) quando o chaveiro responde (ou vence o limite de 10 s), grava o arquivo
+        let weak = Rc::downgrade(self);
+        let done = Rc::new(Cell::new(false));
+        let finish: Rc<FinishSave> = {
+            let (done, cfg, password) = (done.clone(), cfg.clone(), password.clone());
+            Rc::new(move |keyring| {
+                if done.replace(true) {
+                    return;
+                }
+                let Some(app) = weak.upgrade() else { return };
+                match settings_store(
+                    cfg.clone(),
+                    password.clone(),
+                    keyring,
+                    previous.clone(),
+                    &path,
+                ) {
+                    Ok((saved_cfg, note)) => {
+                        *app.config.borrow_mut() = Some(saved_cfg);
+                        *app.startup_error.borrow_mut() = None;
+                        app.toast(&note);
+                        app.restart_backend();
+                    }
+                    Err(e) => app.toast(&format!("Não foi possível salvar: {e}")),
+                }
+            })
+        };
+        if password.is_some() {
+            let f = finish.clone();
+            glib::spawn_future_local(async move {
+                if let Ok(r) = rx.recv().await {
+                    f(Some(r));
+                }
+            });
+            let f = finish.clone();
+            glib::timeout_add_seconds_local_once(10, move || f(None));
+        } else {
+            finish(None);
+        }
+        Ok("Salvando…".into())
+    }
+
+    fn show_about(&self) {
+        let about = adw::AboutDialog::builder()
+            .application_name("Super AloLinux")
+            .developer_name("Pedro Martini")
+            .version(env!("CARGO_PKG_VERSION"))
+            .comments("Softphone SIP para FreePBX")
+            .website("https://github.com/pedrohmartini/super-alolinux")
+            .license_type(gtk::License::Gpl20)
+            .build();
+        about.present(Some(&self.w.window));
+    }
+
     // --------------------------------------------------------------- eventos
 
     fn on_event(self: &Rc<Self>, ev: BackendEvent) {
+        if let BackendEvent::AudioDevices(list) = &ev {
+            *self.audio_devices.borrow_mut() = list.clone();
+            if let Some(h) = self.settings.borrow().as_ref() {
+                h.set_devices(list);
+            }
+            return;
+        }
         if matches!(ev, BackendEvent::CallPlaced { .. } | BackendEvent::Error(_)) {
             self.dial_pending.set(false);
         }
@@ -221,7 +473,7 @@ impl App {
         let m = self.model.borrow();
         let w = &self.w;
 
-        let reg = registration_text(&m.registration, &self.username);
+        let reg = registration_text(&m.registration, &self.username());
         for label in [&w.reg_label, &w.reg_label_call] {
             label.set_text(&reg);
             for c in ["status-ok", "status-bad", "status-wait"] {
@@ -354,6 +606,22 @@ impl App {
             });
             self.app.add_action(&action);
         }
+
+        for (name, f) in [
+            ("settings", App::open_settings as fn(&Rc<App>)),
+            ("about", |a: &Rc<App>| a.show_about()),
+        ] {
+            let action = gio::SimpleAction::new(name, None);
+            let weak = Rc::downgrade(self);
+            action.connect_activate(move |_, _| {
+                if let Some(a) = weak.upgrade() {
+                    f(&a);
+                }
+            });
+            self.app.add_action(&action);
+        }
+        self.app
+            .set_accels_for_action("app.settings", &["<Control>comma"]);
 
         // Fecha a janela: encerra a chamada ativa antes de sair.
         let weak = Rc::downgrade(self);
@@ -525,6 +793,15 @@ fn build_widgets(application: &adw::Application) -> Widgets {
     stack.add_named(&call_page, Some("call"));
 
     let header = adw::HeaderBar::new();
+    let menu = gio::Menu::new();
+    menu.append(Some("Configurações"), Some("app.settings"));
+    menu.append(Some("Sobre"), Some("app.about"));
+    let menu_button = gtk::MenuButton::builder()
+        .icon_name("open-menu-symbolic")
+        .menu_model(&menu)
+        .tooltip_text("Menu")
+        .build();
+    header.pack_end(&menu_button);
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
     toolbar.set_content(Some(&stack));

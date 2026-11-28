@@ -33,7 +33,7 @@ pub enum Transport {
     Tcp,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AccountSection {
     /// `host` ou `host:porta` do FreePBX.
@@ -73,7 +73,7 @@ pub enum EchoAggressiveness {
     Aggressive,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AudioSection {
     /// Id ou parte do nome do dispositivo (veja `alolinux devices`). Vazio = padrão.
@@ -112,7 +112,7 @@ impl Default for AudioSection {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NetworkSection {
     /// Porta SIP local (0 = automática).
@@ -142,17 +142,18 @@ fn default_codecs() -> Vec<String> {
         .collect()
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    /// Ordem de preferência dos codecs; os não listados ficam desabilitados.
+    /// (Primeiro campo: em TOML os valores simples vêm antes das tabelas.)
+    #[serde(default = "default_codecs")]
+    pub codecs: Vec<String>,
     pub account: AccountSection,
     #[serde(default)]
     pub audio: AudioSection,
     #[serde(default)]
     pub network: NetworkSection,
-    /// Ordem de preferência dos codecs; os não listados ficam desabilitados.
-    #[serde(default = "default_codecs")]
-    pub codecs: Vec<String>,
 }
 
 pub const EXAMPLE: &str = r#"# Super AloLinux — configuração de exemplo.
@@ -217,7 +218,8 @@ impl Config {
         Ok(cfg)
     }
 
-    fn validate(&self) -> Result<(), ConfigError> {
+    /// Confere os campos (servidor, ramal, codecs).
+    pub fn validate(&self) -> Result<(), ConfigError> {
         let bad = |m: &str| Err(ConfigError::Invalid(m.to_string()));
         let a = &self.account;
         if a.server.is_empty()
@@ -238,6 +240,54 @@ impl Config {
             return bad("codecs contém nome vazio");
         }
         Ok(())
+    }
+
+    /// Configuração mínima (servidor + ramal), com os demais campos no padrão.
+    pub fn new(server: impl Into<String>, username: impl Into<String>) -> Config {
+        Config {
+            codecs: default_codecs(),
+            account: AccountSection {
+                server: server.into(),
+                username: username.into(),
+                password: None,
+                display_name: None,
+                transport: Transport::default(),
+            },
+            audio: AudioSection::default(),
+            network: NetworkSection::default(),
+        }
+    }
+
+    pub fn to_toml(&self) -> Result<String, ConfigError> {
+        toml::to_string_pretty(self).map_err(|e| ConfigError::Parse(e.to_string()))
+    }
+
+    /// Grava o arquivo de forma atômica e com permissão 600 (pode conter a senha).
+    /// Comentários do arquivo anterior não são preservados.
+    pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
+        self.validate()?;
+        let text = self.to_toml()?;
+        let io = |e| ConfigError::Io(path.to_path_buf(), e);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(io)?;
+        }
+        let tmp = path.with_extension("toml.tmp");
+        {
+            use std::io::Write;
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+            let mut f = opts.open(&tmp).map_err(io)?;
+            f.write_all(text.as_bytes()).map_err(io)?;
+            f.sync_all().map_err(io)?;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).map_err(io)?;
+        }
+        std::fs::rename(&tmp, path).map_err(io)
     }
 
     /// Senha do arquivo ou, se ausente, da variável `ALOLINUX_PASSWORD`.
@@ -325,6 +375,72 @@ mod tests {
         assert!(c.audio.auto_gain);
 
         assert!(Config::parse(&format!("{MIN}\n[audio]\necho_canceller = \"xyz\"\n")).is_err());
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("alolinux-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    #[test]
+    fn save_and_reload_round_trip() {
+        let dir = temp_dir("roundtrip");
+        let path = dir.join("sub").join("config.toml");
+        let mut c = Config::new("pbx.local:5070", "1001");
+        c.account.password = Some("segredo".into());
+        c.account.display_name = Some("Maria".into());
+        c.account.transport = Transport::Tcp;
+        c.audio.capture_device = Some("pipewire".into());
+        c.audio.echo_canceller = EchoCanceller::Speex;
+        c.audio.noise_suppression = false;
+        c.audio.auto_gain = true;
+        c.audio.echo_aggressiveness = EchoAggressiveness::Moderate;
+        c.audio.echo_tail_ms = Some(150);
+        c.network.local_port = 5099;
+        c.codecs = vec!["PCMU".into(), "opus".into()];
+        c.save(&path).unwrap();
+        assert_eq!(Config::load(&path).unwrap(), c);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn saved_file_is_private_and_replaces_atomically() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("perms");
+        let path = dir.join("config.toml");
+        std::fs::create_dir_all(&dir).unwrap();
+        // um arquivo antigo, legível por todos, é substituído por um 600
+        std::fs::write(&path, "x").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        Config::new("pbx.local", "1001").save(&path).unwrap();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert!(!path.with_extension("toml.tmp").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn save_refuses_invalid_config_and_keeps_old_file() {
+        let dir = temp_dir("invalid");
+        let path = dir.join("config.toml");
+        Config::new("pbx.local", "1001").save(&path).unwrap();
+        let before = std::fs::read_to_string(&path).unwrap();
+        assert!(Config::new("servidor com espaço", "1001")
+            .save(&path)
+            .is_err());
+        assert!(Config::new("pbx.local", "").save(&path).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn no_password_means_no_password_key() {
+        let text = Config::new("pbx.local", "1001").to_toml().unwrap();
+        assert!(!text.contains("password"), "{text}");
     }
 
     #[test]
