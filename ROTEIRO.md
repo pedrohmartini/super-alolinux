@@ -72,13 +72,21 @@ Conclusões e limites:
 - **Hardware pesa mais que software:** a voz de pessoas ao lado só diminui com microfone direcional (headset com haste) ou afastando a fonte; nenhum algoritmo aqui separa vozes.
 - Uma primeira versão do experimento, com trechos curtos alternando tipos de sinal, deu resultados muito diferentes: esses supressores se adaptam em segundos. Por isso o experimento usa fundo contínuo; um instrumento mal montado levaria a conclusões erradas.
 
-## Fase 4 — Interface GTK4
+## Fase 4 — Interface GTK4 (libadwaita)
 
-- [ ] Janela principal: discador, status do registro, tela de chamada (tempo, mute, DTMF, desligar)
-- [ ] Chamada recebida (atender/recusar) e notificação do desktop
-- [ ] Configurações: conta, codecs, backend e dispositivos de áudio
-- [ ] Senha no keyring do sistema (libsecret)
-- [ ] Teste em Wayland (GNOME) e X11
+Base testável fora da janela (`alolinux-core`): `Backend` (thread dona da sessão; comandos e eventos por canais, a interface nunca bloqueia) e `CallModel` (máquina de estados da chamada, com 12 testes unitários).
+
+- [x] Janela principal: discador (teclado na tela e digitação + Enter), status do registro, tela de chamada (nome, cronômetro, mudo, teclado DTMF, desligar)
+- [x] Chamada recebida: tela com atender/recusar; chamada que chega durante outra recebe 486 (ocupado)
+- [x] Avisos curtos na própria janela (encerrada com duração, recusada, perdida, não completada, erros)
+- [x] Fechar a janela durante uma chamada desliga a chamada e encerra o programa sem deixar processo
+- [x] Teste de fumaça automático da interface (`scripts/ui-smoke.sh`): Xvfb + D-Bus privado + `xdotool`, contra o Asterisk de teste. Cobre discar, DTMF, mudo, desligar, atender, recusar e fechar em chamada, com capturas de tela
+- [ ] **Notificação do desktop** de chamada recebida: o código envia (`gio::Notification` com botões Atender/Recusar), mas **não foi verificada** (o teste usa um D-Bus privado, sem o serviço de notificações do GNOME)
+- [ ] Teste no **Wayland do GNOME** (só foi testado em X11 virtual)
+- [ ] Toque de chamada (som) para chamadas recebidas
+- [ ] Janela de configurações: conta, codecs, dispositivos de áudio, eco/ruído
+- [ ] Senha no keyring do sistema (hoje: `ALOLINUX_PASSWORD` ou `config.toml`)
+- [ ] Primeira execução sem `config.toml` (hoje a janela mostra o erro de configuração)
 
 ## Fase 5 — Recursos de PBX
 

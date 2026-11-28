@@ -1,0 +1,560 @@
+//! Janela principal: estado (CallModel) → widgets. Toda a lógica de estado fica no `core`.
+
+use adw::prelude::*;
+use alolinux_core::{
+    call_ended_text, call_state_text, registration_text, Backend, BackendEvent, CallId, CallModel,
+    Command, Config, Notice, Registration, SessionOptions,
+};
+use gtk::{gio, glib};
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Instant;
+
+const KEYS: [&str; 12] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#"];
+const NOTIFICATION_ID: &str = "incoming-call";
+
+struct Widgets {
+    window: adw::ApplicationWindow,
+    toasts: adw::ToastOverlay,
+    stack: gtk::Stack,
+    // página de discagem
+    reg_label: gtk::Label,
+    entry: gtk::Entry,
+    dial_button: gtk::Button,
+    // página de chamada
+    avatar: adw::Avatar,
+    peer: gtk::Label,
+    state: gtk::Label,
+    reg_label_call: gtk::Label,
+    in_call_controls: gtk::Box,
+    incoming_controls: gtk::Box,
+    mute_button: gtk::ToggleButton,
+    keypad_button: gtk::ToggleButton,
+    /// Teclado DTMF da tela de chamada e teclado da tela de discagem (preenchidos em `wire`).
+    keypad: gtk::Grid,
+    dial_keypad: gtk::Grid,
+}
+
+pub struct App {
+    app: adw::Application,
+    username: String,
+    model: RefCell<CallModel>,
+    backend: Option<Backend>,
+    dial_pending: Cell<bool>,
+    /// Chamada recebida que o usuário acabou de recusar (para a frase do aviso).
+    declined: Cell<Option<CallId>>,
+    w: Widgets,
+}
+
+impl App {
+    pub fn present(&self) {
+        self.w.window.present();
+    }
+
+    pub fn new(
+        application: &adw::Application,
+        config: Result<Config, String>,
+        path: Option<PathBuf>,
+        opts: SessionOptions,
+    ) -> Rc<App> {
+        load_css();
+        let w = build_widgets(application);
+        let username = config
+            .as_ref()
+            .map(|c| c.account.username.clone())
+            .unwrap_or_default();
+
+        let (tx, rx) = async_channel::unbounded::<BackendEvent>();
+        let backend = config.as_ref().ok().map(|cfg| {
+            Backend::spawn(cfg.clone(), opts, move |ev| {
+                let _ = tx.send_blocking(ev);
+            })
+        });
+
+        let app = Rc::new(App {
+            app: application.clone(),
+            username,
+            model: RefCell::new(CallModel::new()),
+            backend,
+            dial_pending: Cell::new(false),
+            declined: Cell::new(None),
+            w,
+        });
+
+        if let Err(msg) = &config {
+            let hint = path
+                .map(|p| format!("Arquivo: {}", p.display()))
+                .unwrap_or_default();
+            app.model.borrow_mut().registration =
+                Registration::StartFailed(format!("{msg}\n{hint}"));
+        }
+        app.wire();
+        app.render();
+
+        // Eventos do backend → thread principal do GTK.
+        let weak = Rc::downgrade(&app);
+        glib::spawn_future_local(async move {
+            while let Ok(ev) = rx.recv().await {
+                match weak.upgrade() {
+                    Some(app) => app.on_event(ev),
+                    None => break,
+                }
+            }
+        });
+        // Cronômetro da chamada.
+        let weak = Rc::downgrade(&app);
+        glib::timeout_add_seconds_local(1, move || match weak.upgrade() {
+            Some(app) => {
+                app.render_call_state();
+                glib::ControlFlow::Continue
+            }
+            None => glib::ControlFlow::Break,
+        });
+        app
+    }
+
+    fn send(&self, cmd: Command) {
+        if let Some(b) = &self.backend {
+            b.send(cmd);
+        }
+    }
+
+    fn toast(&self, text: &str) {
+        self.w.toasts.add_toast(adw::Toast::new(text));
+    }
+
+    // ---------------------------------------------------------------- ações
+
+    fn dial(&self) {
+        let target = self.w.entry.text().trim().to_string();
+        if target.is_empty() || self.dial_pending.get() || !self.model.borrow().can_dial() {
+            return;
+        }
+        self.dial_pending.set(true);
+        self.send(Command::Call(target));
+    }
+
+    fn hangup(&self) {
+        let id = self.model.borrow().call.as_ref().map(|c| c.id);
+        if let Some(id) = id {
+            self.send(Command::Hangup(id));
+        }
+    }
+
+    fn answer(&self) {
+        let id = self.model.borrow().call.as_ref().map(|c| c.id);
+        if let Some(id) = id {
+            self.send(Command::Answer(id));
+        }
+    }
+
+    fn decline(&self) {
+        let id = self.model.borrow().call.as_ref().map(|c| c.id);
+        if let Some(id) = id {
+            self.declined.set(Some(id));
+            self.send(Command::Reject(id));
+        }
+    }
+
+    fn toggle_mute(&self, muted: bool) {
+        self.model.borrow_mut().set_muted(muted);
+        self.send(Command::SetMuted(muted));
+    }
+
+    fn press_digit(&self, digit: char) {
+        let call_id = self
+            .model
+            .borrow()
+            .call
+            .as_ref()
+            .filter(|c| c.is_connected())
+            .map(|c| c.id);
+        match call_id {
+            Some(id) => self.send(Command::Dtmf(id, digit.to_string())),
+            None => {
+                let e = &self.w.entry;
+                let mut pos = e.position();
+                e.insert_text(&digit.to_string(), &mut pos);
+                e.set_position(pos);
+            }
+        }
+    }
+
+    // --------------------------------------------------------------- eventos
+
+    fn on_event(self: &Rc<Self>, ev: BackendEvent) {
+        if matches!(ev, BackendEvent::CallPlaced { .. } | BackendEvent::Error(_)) {
+            self.dial_pending.set(false);
+        }
+        let notices = self.model.borrow_mut().apply(&ev, Instant::now());
+        for n in notices {
+            match n {
+                Notice::IncomingCall { from, .. } => {
+                    let note = gio::Notification::new("Chamada recebida");
+                    note.set_body(Some(&from));
+                    note.set_priority(gio::NotificationPriority::Urgent);
+                    note.add_button("Atender", "app.answer");
+                    note.add_button("Recusar", "app.decline");
+                    self.app.send_notification(Some(NOTIFICATION_ID), &note);
+                    self.w.window.present();
+                }
+                Notice::IncomingWhileBusy { call_id, .. } => {
+                    self.send(Command::Busy(call_id));
+                }
+                Notice::CallEnded { call_id, .. } => {
+                    self.app.withdraw_notification(NOTIFICATION_ID);
+                    let declined = self.declined.take() == Some(call_id);
+                    if let Some(text) = call_ended_text(&n, declined) {
+                        self.toast(&text);
+                    }
+                }
+                Notice::Error(msg) => self.toast(&msg),
+            }
+        }
+        self.render();
+    }
+
+    // ---------------------------------------------------------- renderização
+
+    fn render(&self) {
+        let m = self.model.borrow();
+        let w = &self.w;
+
+        let reg = registration_text(&m.registration, &self.username);
+        for label in [&w.reg_label, &w.reg_label_call] {
+            label.set_text(&reg);
+            for c in ["status-ok", "status-bad", "status-wait"] {
+                label.remove_css_class(c);
+            }
+            label.add_css_class(match m.registration {
+                Registration::Registered => "status-ok",
+                Registration::Connecting => "status-wait",
+                _ => "status-bad",
+            });
+        }
+
+        match &m.call {
+            None => {
+                w.stack.set_visible_child_name("dial");
+                let can = m.can_dial() && !self.dial_pending.get();
+                w.dial_button
+                    .set_sensitive(can && !w.entry.text().trim().is_empty());
+                w.entry
+                    .set_sensitive(can || m.registration == Registration::Registered);
+                w.mute_button.set_active(false);
+                w.keypad_button.set_active(false);
+            }
+            Some(c) => {
+                w.stack.set_visible_child_name("call");
+                w.avatar.set_text(Some(&c.peer));
+                w.peer
+                    .set_text(if c.peer.is_empty() { "…" } else { &c.peer });
+                let ringing = c.is_ringing_incoming();
+                w.incoming_controls.set_visible(ringing);
+                w.in_call_controls.set_visible(!ringing);
+                w.keypad_button.set_sensitive(c.is_connected());
+                w.mute_button.set_sensitive(c.is_connected());
+                if w.mute_button.is_active() != m.muted {
+                    w.mute_button.set_active(m.muted);
+                }
+                if !c.is_connected() {
+                    w.keypad_button.set_active(false);
+                }
+                w.keypad.set_visible(w.keypad_button.is_active());
+                drop(m);
+                self.render_call_state();
+            }
+        }
+    }
+
+    fn render_call_state(&self) {
+        let m = self.model.borrow();
+        if let Some(c) = &m.call {
+            self.w.state.set_text(&call_state_text(c, Instant::now()));
+        }
+    }
+
+    // ------------------------------------------------------------------ ligações
+
+    fn wire(self: &Rc<Self>) {
+        let w = &self.w;
+
+        let weak = Rc::downgrade(self);
+        w.dial_button.connect_clicked(glib::clone!(
+            #[strong]
+            weak,
+            move |_| {
+                if let Some(a) = weak.upgrade() {
+                    a.dial();
+                }
+            }
+        ));
+        w.entry.connect_activate(glib::clone!(
+            #[strong]
+            weak,
+            move |_| {
+                if let Some(a) = weak.upgrade() {
+                    a.dial();
+                }
+            }
+        ));
+        w.entry.connect_changed(glib::clone!(
+            #[strong]
+            weak,
+            move |_| {
+                if let Some(a) = weak.upgrade() {
+                    a.render();
+                }
+            }
+        ));
+        w.mute_button.connect_toggled(glib::clone!(
+            #[strong]
+            weak,
+            move |b| {
+                if let Some(a) = weak.upgrade() {
+                    if b.is_active() != a.model.borrow().muted {
+                        a.toggle_mute(b.is_active());
+                    }
+                }
+            }
+        ));
+        w.keypad_button.connect_toggled(glib::clone!(
+            #[strong]
+            weak,
+            move |_| {
+                if let Some(a) = weak.upgrade() {
+                    a.w.keypad.set_visible(a.w.keypad_button.is_active());
+                }
+            }
+        ));
+
+        for grid in [&w.dial_keypad, &w.keypad] {
+            let weak = Rc::downgrade(self);
+            fill_keypad(grid, move |d| {
+                if let Some(a) = weak.upgrade() {
+                    a.press_digit(d);
+                }
+            });
+        }
+
+        // Ações usadas pelos botões da tela e da notificação do desktop.
+        for (name, f) in [
+            ("answer", App::answer as fn(&App)),
+            ("decline", App::decline),
+            ("hangup", App::hangup),
+        ] {
+            let action = gio::SimpleAction::new(name, None);
+            let weak = Rc::downgrade(self);
+            action.connect_activate(move |_, _| {
+                if let Some(a) = weak.upgrade() {
+                    f(&a);
+                    a.w.window.present();
+                }
+            });
+            self.app.add_action(&action);
+        }
+
+        // Fecha a janela: encerra a chamada ativa antes de sair.
+        let weak = Rc::downgrade(self);
+        w.window.connect_close_request(move |_| {
+            if let Some(a) = weak.upgrade() {
+                a.hangup();
+            }
+            glib::Propagation::Proceed
+        });
+    }
+}
+
+fn load_css() {
+    let provider = gtk::CssProvider::new();
+    provider.load_from_string(include_str!("style.css"));
+    if let Some(display) = gtk::gdk::Display::default() {
+        gtk::style_context_add_provider_for_display(
+            &display,
+            &provider,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+    }
+}
+
+fn new_keypad_grid() -> gtk::Grid {
+    gtk::Grid::builder()
+        .row_spacing(10)
+        .column_spacing(10)
+        .halign(gtk::Align::Center)
+        .build()
+}
+
+fn fill_keypad(grid: &gtk::Grid, on_digit: impl Fn(char) + Clone + 'static) {
+    for (i, key) in KEYS.iter().enumerate() {
+        let b = gtk::Button::with_label(key);
+        b.add_css_class("keypad-button");
+        b.add_css_class("circular");
+        let digit = key.chars().next().unwrap();
+        let on_digit = on_digit.clone();
+        b.connect_clicked(move |_| on_digit(digit));
+        grid.attach(&b, (i % 3) as i32, (i / 3) as i32, 1, 1);
+    }
+}
+
+fn build_widgets(application: &adw::Application) -> Widgets {
+    let reg_label = gtk::Label::builder()
+        .wrap(true)
+        .justify(gtk::Justification::Center)
+        .build();
+    let reg_label_call = gtk::Label::builder()
+        .wrap(true)
+        .justify(gtk::Justification::Center)
+        .build();
+
+    // --- página de discagem
+    let entry = gtk::Entry::builder()
+        .placeholder_text("Número ou ramal")
+        .input_purpose(gtk::InputPurpose::Phone)
+        .halign(gtk::Align::Fill)
+        .build();
+    entry.add_css_class("dial-entry");
+    gtk::prelude::EditableExt::set_alignment(&entry, 0.5);
+    let dial_button = gtk::Button::builder()
+        .icon_name("call-start-symbolic")
+        .halign(gtk::Align::Center)
+        .tooltip_text("Ligar")
+        .build();
+    dial_button.add_css_class("suggested-action");
+    dial_button.add_css_class("pill");
+    dial_button.set_width_request(160);
+
+    let dial_page = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(18)
+        .margin_top(24)
+        .margin_bottom(24)
+        .margin_start(24)
+        .margin_end(24)
+        .valign(gtk::Align::Center)
+        .build();
+    dial_page.append(&reg_label);
+    dial_page.append(&entry);
+    let dial_keypad = new_keypad_grid();
+    dial_page.append(&dial_keypad);
+    dial_page.append(&dial_button);
+
+    // --- página de chamada
+    let avatar = adw::Avatar::new(112, None, true);
+    let peer = gtk::Label::builder().build();
+    peer.add_css_class("call-peer");
+    let state = gtk::Label::builder().build();
+    state.add_css_class("call-state");
+
+    let mute_button = gtk::ToggleButton::builder()
+        .icon_name("microphone-disabled-symbolic")
+        .tooltip_text("Silenciar microfone")
+        .build();
+    mute_button.add_css_class("circular");
+    mute_button.add_css_class("keypad-button");
+    let keypad_button = gtk::ToggleButton::builder()
+        .icon_name("input-dialpad-symbolic")
+        .tooltip_text("Teclado (DTMF)")
+        .build();
+    keypad_button.add_css_class("circular");
+    keypad_button.add_css_class("keypad-button");
+    let hangup_button = gtk::Button::builder()
+        .icon_name("call-stop-symbolic")
+        .tooltip_text("Desligar")
+        .action_name("app.hangup")
+        .build();
+    hangup_button.add_css_class("hangup-button");
+    hangup_button.add_css_class("circular");
+    hangup_button.add_css_class("keypad-button");
+
+    let in_call_controls = gtk::Box::builder()
+        .spacing(18)
+        .halign(gtk::Align::Center)
+        .build();
+    in_call_controls.append(&mute_button);
+    in_call_controls.append(&hangup_button);
+    in_call_controls.append(&keypad_button);
+
+    let answer_button = gtk::Button::builder()
+        .icon_name("call-start-symbolic")
+        .tooltip_text("Atender")
+        .action_name("app.answer")
+        .build();
+    answer_button.add_css_class("circular");
+    answer_button.add_css_class("keypad-button");
+    answer_button.add_css_class("answer-button");
+    let decline_button = gtk::Button::builder()
+        .icon_name("call-stop-symbolic")
+        .tooltip_text("Recusar")
+        .action_name("app.decline")
+        .build();
+    decline_button.add_css_class("hangup-button");
+    decline_button.add_css_class("circular");
+    decline_button.add_css_class("keypad-button");
+    let incoming_controls = gtk::Box::builder()
+        .spacing(48)
+        .halign(gtk::Align::Center)
+        .build();
+    incoming_controls.append(&decline_button);
+    incoming_controls.append(&answer_button);
+
+    let call_keypad = new_keypad_grid();
+    call_keypad.set_visible(false);
+    let call_page = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(14)
+        .margin_top(24)
+        .margin_bottom(24)
+        .margin_start(24)
+        .margin_end(24)
+        .valign(gtk::Align::Center)
+        .build();
+    call_page.append(&avatar);
+    call_page.append(&peer);
+    call_page.append(&state);
+    call_page.append(&incoming_controls);
+    call_page.append(&in_call_controls);
+    call_page.append(&call_keypad);
+    call_page.append(&reg_label_call);
+
+    let stack = gtk::Stack::builder()
+        .transition_type(gtk::StackTransitionType::Crossfade)
+        .build();
+    stack.add_named(&dial_page, Some("dial"));
+    stack.add_named(&call_page, Some("call"));
+
+    let header = adw::HeaderBar::new();
+    let toolbar = adw::ToolbarView::new();
+    toolbar.add_top_bar(&header);
+    toolbar.set_content(Some(&stack));
+    let toasts = adw::ToastOverlay::new();
+    toasts.set_child(Some(&toolbar));
+
+    let window = adw::ApplicationWindow::builder()
+        .application(application)
+        .title("Super AloLinux")
+        .default_width(400)
+        .default_height(700)
+        .content(&toasts)
+        .build();
+
+    Widgets {
+        window,
+        toasts,
+        stack,
+        reg_label,
+        entry,
+        dial_button,
+        avatar,
+        peer,
+        state,
+        reg_label_call,
+        in_call_controls,
+        incoming_controls,
+        mute_button,
+        keypad_button,
+        keypad: call_keypad,
+        dial_keypad,
+    }
+}

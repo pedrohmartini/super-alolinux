@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/pjsua-sys", "crates/pjsua", "crates/core", "crates/cli"]
+members = ["crates/pjsua-sys", "crates/pjsua", "crates/core", "crates/cli", "crates/ui"]
 
 [workspace.package]
 version = "0.1.0"

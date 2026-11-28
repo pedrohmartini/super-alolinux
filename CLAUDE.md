@@ -24,7 +24,7 @@ super-alolinux/
 │  ├─ pjsua/       # wrapper seguro: Endpoint, Account, Call, eventos
 │  ├─ core/        # pacote `alolinux-core` (não usar o nome `core`, conflita com a std): estado, config TOML, eventos
 │  ├─ cli/         # pacote `alolinux-cli`, binário de linha de comando (fase 2)
-│  └─ ui/          # GTK4 (fase 4)
+│  └─ ui/          # pacote `alolinux-ui`, binário `super-alolinux` (GTK4 + libadwaita)
 ├─ docker/         # Asterisk de teste (docker-compose, pjsip.conf)
 ├─ ROTEIRO.md
 └─ CLAUDE.md
@@ -33,7 +33,10 @@ super-alolinux/
 ## Regras de arquitetura
 
 - **Threads e callbacks do PJSIP:** os callbacks (`on_incoming_call`, `on_reg_state2`, `on_call_state`, `on_call_media_state`, `on_dtmf_digit2`) rodam em threads do PJSIP. Eles **só enviam eventos para um canal** (`mpsc`) e nunca tocam na UI nem bloqueiam. A API do pjsua é thread-safe: cada método do `Endpoint` registra a thread chamadora (`pj_thread_register`) se preciso, então não há thread dedicada de comandos. Só pode existir um `Endpoint` por processo.
-- `alolinux-core` (`Session`) é a API que CLI e GTK usam; eles não falam com `pjsua-sys`.
+- `alolinux-core` é a API que CLI e GTK usam: `Session` (síncrona), `Backend` (thread + canais, para a GUI) e `CallModel` (estado puro, testável). A GUI só desenha o `CallModel`; lógica de estado não vai para os widgets.
+- GTK: versões mínimas das distros-alvo (Ubuntu 24.04: GTK 4.14, libadwaita 1.5) → crates `gtk4 0.10` (`v4_14`) e `libadwaita 0.8` (`v1_5`); não usar API mais nova.
+- Nunca use `pkill -f <padrão>` em comandos de teste: ele casa com a própria linha de comando do shell. Use `pkill -x <nome>`.
+- eles não falam com `pjsua-sys`.
 - Todo `unsafe` fica em `pjsua-sys`/`pjsua`. `core`, `cli` e `ui` usam só a API segura.
 - Senhas de ramal **nunca** vão para logs, commits ou arquivos de exemplo. Config de exemplo usa valores fictícios; credenciais reais ficam fora do git (usar o keyring do sistema quando chegar a fase de GUI).
 
@@ -46,10 +49,11 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 docker compose -f docker/docker-compose.yml up -d --build   # Asterisk de teste
 cargo test -p alolinux-cli --test e2e -- --ignored --test-threads=1   # e2e (exige o Asterisk acima)
+scripts/ui-smoke.sh   # teste de fumaça da interface em X virtual (exige o Asterisk)
 scripts/test-distros.sh   # build limpo em Ubuntu 24.04/26.04 e Debian testing (~6 min)
 ```
 
-Dependências de sistema (Debian/Ubuntu): `build-essential pkg-config libclang-dev libopus-dev libssl-dev libasound2-dev uuid-dev libgtk-4-dev`. SRTP e Speex vêm embutidos no pjproject.
+Dependências de sistema (Debian/Ubuntu): `build-essential pkg-config libclang-dev libopus-dev libssl-dev libasound2-dev uuid-dev libgtk-4-dev libadwaita-1-dev`. SRTP e Speex vêm embutidos no pjproject.
 
 ## Convenções
 

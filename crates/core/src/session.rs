@@ -157,6 +157,11 @@ impl Session {
         Ok(self.endpoint.answer(call_id, 603)?)
     }
 
+    /// Responde 486 (ocupado).
+    pub fn busy(&self, call_id: CallId) -> Result<(), SessionError> {
+        Ok(self.endpoint.answer(call_id, 486)?)
+    }
+
     pub fn hangup(&self, call_id: CallId) -> Result<(), SessionError> {
         Ok(self.endpoint.hangup(call_id)?)
     }

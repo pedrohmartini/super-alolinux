@@ -12,7 +12,7 @@ for img in "${images[@]}"; do
       export DEBIAN_FRONTEND=noninteractive
       apt-get update -qq
       apt-get install -y -qq --no-install-recommends build-essential pkg-config libclang-dev \
-        libopus-dev libssl-dev libasound2-dev uuid-dev curl ca-certificates >/dev/null
+        libopus-dev libssl-dev libasound2-dev uuid-dev libgtk-4-dev libadwaita-1-dev curl ca-certificates >/dev/null
       curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal >/dev/null 2>&1
       . "$HOME/.cargo/env"
       mkdir /work && tar -xf - -C /work && cd /work

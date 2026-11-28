@@ -9,10 +9,19 @@ Usa o **PJSIP** (pjsua) via FFI para SIP, RTP, codecs e áudio (ALSA; dispositiv
 
 ```bash
 sudo apt install build-essential pkg-config libclang-dev libopus-dev \
-  libssl-dev libasound2-dev uuid-dev libgtk-4-dev
+  libssl-dev libasound2-dev uuid-dev libgtk-4-dev libadwaita-1-dev
 ```
 
 Rust 1.85 ou mais novo, instalado pelo [rustup](https://rustup.rs) (o `rustc` do Ubuntu 24.04 é antigo demais). O primeiro `cargo build` compila o pjproject.
+
+## Interface gráfica
+
+```bash
+cargo build --release
+export ALOLINUX_PASSWORD='senha-do-ramal'
+./target/release/super-alolinux          # usa ~/.config/super-alolinux/config.toml
+```
+Digite o número (ou use o teclado) e `Enter`. Ainda não há tela de configurações: edite o `config.toml` (veja abaixo).
 
 ## Uso (linha de comando)
 
