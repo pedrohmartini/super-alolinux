@@ -45,11 +45,12 @@ cargo test -p alolinux-cli --test e2e -- --ignored --test-threads=1
 - [x] Investigar a diferença de ruído ALSA × PulseAudio relatada com o Linphone. **Parcial:** o Linphone não está instalado nesta máquina, então não foi possível ver o que ele chama de "ALSA". Achado local: com PipeWire ativo, `hw:`/`plughw:` ficam indisponíveis (placa aberta pelo PipeWire) e abrir direto pode derrubar os nós do WirePlumber; `default`/`pulse`/`pipewire` passam todos pelo PipeWire.
 - [x] Cancelamento de eco e supressão de ruído configuráveis: Speex (padrão), WebRTC e WebRTC AEC3 (`[audio]` no `config.toml`, ou `--echo-canceller` / `--noise-suppression` na linha de comando)
 - [x] Medição objetiva com sinal sintético (`cargo test -p pjsua --test echo_processing -- --nocapture`)
-- [ ] **Teste de ouvido** (precisa do usuário): comparar `speex` × `webrtc3` ligando para o 600 em ambiente com barulho
-- [ ] Decidir o algoritmo padrão com base no teste de ouvido (hoje: Speex, o que já foi validado em chamada real)
+- [x] **Teste de ouvido** (2026-11-28, fone P3 de celular, ambiente com a voz de outra pessoa ao lado): `webrtc3` pareceu melhor que `speex`; os dois captaram a conversa ao fundo (esperado: supressor de ruído não separa vozes)
+- [x] Algoritmo padrão: **webrtc3** (melhor de ouvido e na medição sintética)
 - [ ] Medir o ganho automático (`auto_gain`, só WebRTC AEC3): ainda não foi testado
 - [ ] Ajustar `echo_tail_ms` e latência com fone real
 - [ ] Jitter buffer e ptime
+- [ ] Repetir o teste de ouvido com o headset da empresa (Poly Blackwire C3210, microfone com cancelamento de ruído): provável ganho maior que qualquer algoritmo, porque o microfone direcional capta quase só a boca
 - [ ] Comparar com o Linphone no mesmo ambiente (exige o Linphone e o usuário)
 
 ### Resultados da medição sintética (dB; negativo = reduziu)
@@ -68,6 +69,7 @@ Conclusões e limites:
 - O **Speex do PJSIP já suprime ruído** (pré-processador com denoise sempre ligado); a flag `noise_suppression` só liga a supressão nos algoritmos WebRTC. A documentação do PJSIP sugere o contrário; vale o que foi medido e lido no código (`echo_speex.c`).
 - A "agressividade" do WebRTC antigo controla o **eco**, não o ruído (resultados idênticos nos três níveis).
 - A "fala de fundo" sintética (3 vozes com harmônicos regulares) é mais fácil de suprimir do que fala real. **Os números não provam nada sobre pessoas conversando de verdade ao redor.**
+- **Hardware pesa mais que software:** a voz de pessoas ao lado só diminui com microfone direcional (headset com haste) ou afastando a fonte; nenhum algoritmo aqui separa vozes.
 - Uma primeira versão do experimento, com trechos curtos alternando tipos de sinal, deu resultados muito diferentes: esses supressores se adaptam em segundos. Por isso o experimento usa fundo contínuo; um instrumento mal montado levaria a conclusões erradas.
 
 ## Fase 4 — Interface GTK4

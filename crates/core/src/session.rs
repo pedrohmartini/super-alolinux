@@ -187,18 +187,18 @@ mod tests {
     fn echo_settings_mapping() {
         let audio = AudioSection::default();
         let (e, tail) = echo_settings(&audio, &SessionOptions::default());
-        assert_eq!(e.algorithm, pjsua::EchoAlgorithm::Speex);
+        assert_eq!(e.algorithm, pjsua::EchoAlgorithm::Webrtc3);
         assert!(e.noise_suppression);
         assert_eq!(tail, None);
 
         // sobrescritas de linha de comando vencem o arquivo
         let opts = SessionOptions {
-            echo_canceller: Some(EchoCanceller::Webrtc3),
+            echo_canceller: Some(EchoCanceller::Speex),
             noise_suppression: Some(false),
             ..Default::default()
         };
         let (e, _) = echo_settings(&audio, &opts);
-        assert_eq!(e.algorithm, pjsua::EchoAlgorithm::Webrtc3);
+        assert_eq!(e.algorithm, pjsua::EchoAlgorithm::Speex);
         assert!(!e.noise_suppression);
 
         // "off" desliga o cancelador via tail 0

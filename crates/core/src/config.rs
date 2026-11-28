@@ -54,11 +54,12 @@ pub enum EchoCanceller {
     /// Sem cancelamento de eco (nem pré-processamento de ruído).
     Off,
     /// Speex (padrão do PJSIP): eco + denoise sempre ligado.
-    #[default]
     Speex,
     /// WebRTC antigo: eco + supressão de ruído opcional.
     Webrtc,
-    /// WebRTC AEC3: eco + supressão de ruído opcional (~12 dB) + ganho automático opcional.
+    /// WebRTC AEC3 (padrão): eco + supressão de ruído opcional (~12 dB) + ganho automático
+    /// opcional. Preferido em teste de ouvido, por medição e por um usuário.
+    #[default]
     Webrtc3,
 }
 
@@ -178,13 +179,13 @@ transport = "udp"               # "udp" ou "tcp"
 
 # Processamento da voz. Valores medidos com sinal SINTÉTICO (crates/pjsua/tests/echo_processing.rs),
 # que não substitui testar de ouvido na sua sala e com o seu fone:
-#   echo_canceller = "off" | "speex" | "webrtc" | "webrtc3"   (padrão: speex)
+#   echo_canceller = "off" | "speex" | "webrtc" | "webrtc3"   (padrão: webrtc3)
 #   - speex:   eco + denoise do Speex, sempre ligado (ruído constante: -8 a -11 dB)
 #   - webrtc3: eco + supressão ligada por noise_suppression (ruído constante: -10 a -12 dB)
 #              + ganho automático opcional (auto_gain, ainda não medido)
 #   - webrtc:  eco + supressão ligada por noise_suppression (ruído constante: ~ -6 dB)
 #   Compare ouvindo: alolinux run --echo-canceller webrtc3   (e depois speex)
-# echo_canceller = "speex"
+# echo_canceller = "webrtc3"
 # noise_suppression = true          # só webrtc e webrtc3
 # echo_aggressiveness = "default"   # "default"|"conservative"|"moderate"|"aggressive" (só webrtc; afeta o ECO, não o ruído)
 # auto_gain = false                 # só webrtc3
@@ -310,7 +311,7 @@ mod tests {
     #[test]
     fn audio_defaults_and_overrides() {
         let c = Config::parse(MIN).unwrap();
-        assert_eq!(c.audio.echo_canceller, EchoCanceller::Speex);
+        assert_eq!(c.audio.echo_canceller, EchoCanceller::Webrtc3);
         assert!(c.audio.noise_suppression);
         assert!(!c.audio.auto_gain);
 

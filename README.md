@@ -26,6 +26,8 @@ export ALOLINUX_PASSWORD='senha-do-ramal'          # ou use account.password
 ./target/release/alolinux run                      # console interativo (digite `ajuda`)
 ```
 
+**Eco e ruído:** o padrão é WebRTC AEC3 com supressão de ruído (preferido em teste de ouvido). O supressor reduz ruído constante, mas **não separa vozes**: a conversa de quem está ao lado continua passando. Use um headset com microfone direcional (haste). Com PipeWire, `capture_device = "pipewire"` segue o microfone padrão do GNOME, então basta escolher o headset em Configurações > Som > Entrada.
+
 **Comparar o tratamento de ruído/eco (de ouvido):** com fone, ligue para `600` (eco) e compare
 `alolinux run --echo-canceller speex` com `alolinux run --echo-canceller webrtc3`
 (e `--noise-suppression off` para ver a diferença). Com `-vvvv` o log mostra qual algoritmo
