@@ -27,7 +27,7 @@ export ALOLINUX_PASSWORD='senha-do-ramal'          # ou use account.password
 ```
 
 Comandos do console: `ligar <destino>`, `atender`, `recusar`, `desligar`, `dtmf <dígitos>`, `mudo`/`voz`, `stats`, `dispositivos`, `sair`.
-Em `[audio]` do `config.toml`, escolha o dispositivo ALSA: `plughw:CARD=...` fala direto com o hardware; `pulse`/`pipewire`/`default` passam pelo servidor de som.
+Em `[audio]` do `config.toml`, escolha o dispositivo ALSA. **Em desktops com PipeWire/PulseAudio, use `pipewire` (ou `default`)**: `hw:`/`plughw:` falam direto com a placa, que normalmente já está aberta pelo servidor de som, e então aparecem como indisponíveis. Em um teste, abrir o hardware direto coincidiu com o WirePlumber perder os nós de áudio da placa (microfone sumiu até reiniciar o serviço).
 
 ## Servidor de teste
 

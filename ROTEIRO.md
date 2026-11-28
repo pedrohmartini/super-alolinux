@@ -42,7 +42,7 @@ cargo test -p alolinux-cli --test e2e -- --ignored --test-threads=1
 
 ## Fase 3 — Qualidade de áudio
 
-- [ ] Investigar a diferença de ruído ALSA × PulseAudio relatada com o Linphone (qual dispositivo/processamento cada backend usa)
+- [ ] Investigar a diferença de ruído ALSA × PulseAudio relatada com o Linphone (qual dispositivo/processamento cada backend usa). Achado: com PipeWire ativo, `hw:`/`plughw:` ficam indisponíveis (placa aberta pelo PipeWire) e abrir direto pode derrubar os nós do WirePlumber; `default`/`pulse`/`pipewire` passam todos pelo PipeWire. Descobrir o que o Linphone chama de "ALSA" nesta máquina
 - [ ] Cancelamento de eco (AEC) e ajuste de latência/tail
 - [ ] Supressão de ruído e AGC (avaliar Speex/WebRTC; tornar configurável)
 - [ ] Jitter buffer e ajuste de ptime
