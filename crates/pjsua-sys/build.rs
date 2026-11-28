@@ -139,6 +139,8 @@ const CONFIGURE_ARGS: &[&str] = &[
     "--disable-opencore-amr",
     "--disable-silk",
     "--disable-bcg729",
+    // Cancelamento de eco/supressão de ruído do WebRTC (AEC3 exige g++ com C++17).
+    "--enable-libwebrtc-aec3",
     "--with-opus=/usr",
     "--with-ssl=/usr",
 ];
@@ -147,6 +149,7 @@ const CONFIGURE_ARGS: &[&str] = &[
 const CONFIG_SITE: &str = "\
 #define PJ_HAS_IPV6 1
 #define PJMEDIA_HAS_VIDEO 0
+#define PJMEDIA_HAS_WEBRTC_AEC 1
 #define PJSUA_MAX_CALLS 8
 #define PJSUA_MAX_ACC 8
 ";

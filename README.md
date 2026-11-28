@@ -26,6 +26,11 @@ export ALOLINUX_PASSWORD='senha-do-ramal'          # ou use account.password
 ./target/release/alolinux run                      # console interativo (digite `ajuda`)
 ```
 
+**Comparar o tratamento de ruído/eco (de ouvido):** com fone, ligue para `600` (eco) e compare
+`alolinux run --echo-canceller speex` com `alolinux run --echo-canceller webrtc3`
+(e `--noise-suppression off` para ver a diferença). Com `-vvvv` o log mostra qual algoritmo
+foi criado (`Creating WebRTC AEC3`, `has noise suppressor enabled`).
+
 Comandos do console: `ligar <destino>`, `atender`, `recusar`, `desligar`, `dtmf <dígitos>`, `mudo`/`voz`, `stats`, `dispositivos`, `sair`.
 Em `[audio]` do `config.toml`, escolha o dispositivo ALSA. **Em desktops com PipeWire/PulseAudio, use `pipewire` (ou `default`)**: `hw:`/`plughw:` falam direto com a placa, que normalmente já está aberta pelo servidor de som, e então aparecem como indisponíveis. Em um teste, abrir o hardware direto coincidiu com o WirePlumber perder os nós de áudio da placa (microfone sumiu até reiniciar o serviço).
 

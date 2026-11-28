@@ -3,5 +3,5 @@
 pub mod config;
 pub mod session;
 
-pub use config::{Config, ConfigError};
+pub use config::{Config, ConfigError, EchoCanceller};
 pub use session::{Session, SessionError, SessionOptions};

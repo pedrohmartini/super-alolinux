@@ -1,6 +1,6 @@
 //! Sessão SIP: um endpoint pjsua + uma conta registrada. É a API usada pela CLI e pela GUI.
 
-use crate::config::{Config, ConfigError, Transport};
+use crate::config::{Config, ConfigError, EchoAggressiveness, EchoCanceller, Transport};
 use pjsua::{AccountConfig, AudioDevice, CallId, CallStats, Endpoint, EndpointConfig, Event};
 use std::fmt;
 use std::sync::mpsc::Receiver;
@@ -40,6 +40,42 @@ pub struct SessionOptions {
     pub log_level: u32,
     /// Sem placa de som (testes).
     pub null_audio: bool,
+    /// Sobrescrevem o `config.toml` (úteis para comparar configurações).
+    pub echo_canceller: Option<EchoCanceller>,
+    pub noise_suppression: Option<bool>,
+}
+
+/// Converte a seção `[audio]` (com sobrescritas) na configuração de eco do PJSIP.
+/// Retorna também o `echo_tail_ms` efetivo (`Some(0)` desliga o cancelador).
+pub fn echo_settings(
+    audio: &crate::config::AudioSection,
+    opts: &SessionOptions,
+) -> (pjsua::EchoConfig, Option<u32>) {
+    let canceller = opts.echo_canceller.unwrap_or(audio.echo_canceller);
+    let algorithm = match canceller {
+        // "off" usa tail 0; o algoritmo é irrelevante
+        EchoCanceller::Off | EchoCanceller::Speex => pjsua::EchoAlgorithm::Speex,
+        EchoCanceller::Webrtc => pjsua::EchoAlgorithm::Webrtc,
+        EchoCanceller::Webrtc3 => pjsua::EchoAlgorithm::Webrtc3,
+    };
+    let aggressiveness = match audio.echo_aggressiveness {
+        EchoAggressiveness::Default => pjsua::EchoAggressiveness::Default,
+        EchoAggressiveness::Conservative => pjsua::EchoAggressiveness::Conservative,
+        EchoAggressiveness::Moderate => pjsua::EchoAggressiveness::Moderate,
+        EchoAggressiveness::Aggressive => pjsua::EchoAggressiveness::Aggressive,
+    };
+    let echo = pjsua::EchoConfig {
+        algorithm,
+        noise_suppression: opts.noise_suppression.unwrap_or(audio.noise_suppression),
+        aggressiveness,
+        auto_gain: audio.auto_gain,
+    };
+    let tail = if canceller == EchoCanceller::Off {
+        Some(0)
+    } else {
+        audio.echo_tail_ms
+    };
+    (echo, tail)
 }
 
 fn map_transport(t: Transport) -> pjsua::Transport {
@@ -62,6 +98,7 @@ impl Session {
         opts: SessionOptions,
     ) -> Result<(Session, Receiver<Event>), SessionError> {
         let password = config.password()?;
+        let (echo, echo_tail_ms) = echo_settings(&config.audio, &opts);
         let ep_cfg = EndpointConfig {
             transport: map_transport(config.account.transport),
             local_port: config.network.local_port,
@@ -71,7 +108,8 @@ impl Session {
             null_audio: opts.null_audio,
             // Em testes sem áudio real, mantém o RTP fluindo mesmo em silêncio.
             no_vad: opts.null_audio,
-            echo_tail_ms: config.audio.echo_tail_ms,
+            echo_tail_ms,
+            echo,
             log_level: opts.log_level,
             ..Default::default()
         };
@@ -137,5 +175,37 @@ impl Session {
 
     pub fn audio_devices(&self) -> Result<Vec<AudioDevice>, SessionError> {
         Ok(self.endpoint.audio_devices()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::AudioSection;
+
+    #[test]
+    fn echo_settings_mapping() {
+        let audio = AudioSection::default();
+        let (e, tail) = echo_settings(&audio, &SessionOptions::default());
+        assert_eq!(e.algorithm, pjsua::EchoAlgorithm::Speex);
+        assert!(e.noise_suppression);
+        assert_eq!(tail, None);
+
+        // sobrescritas de linha de comando vencem o arquivo
+        let opts = SessionOptions {
+            echo_canceller: Some(EchoCanceller::Webrtc3),
+            noise_suppression: Some(false),
+            ..Default::default()
+        };
+        let (e, _) = echo_settings(&audio, &opts);
+        assert_eq!(e.algorithm, pjsua::EchoAlgorithm::Webrtc3);
+        assert!(!e.noise_suppression);
+
+        // "off" desliga o cancelador via tail 0
+        let opts = SessionOptions {
+            echo_canceller: Some(EchoCanceller::Off),
+            ..Default::default()
+        };
+        assert_eq!(echo_settings(&audio, &opts).1, Some(0));
     }
 }

@@ -1,8 +1,8 @@
 //! CLI do Super AloLinux: registra um ramal e permite ligar/atender pelo terminal.
 
-use alolinux_core::config::{self, Config};
+use alolinux_core::config::{self, Config, EchoCanceller};
 use alolinux_core::{Session, SessionOptions};
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use pjsua::{CallId, CallState, Endpoint, EndpointConfig, Event};
 use std::io::BufRead;
 use std::path::PathBuf;
@@ -50,6 +50,37 @@ struct RunArgs {
     /// Sem placa de som (para testes)
     #[arg(long)]
     null_audio: bool,
+    /// Sobrescreve o cancelador de eco do config.toml (para comparar)
+    #[arg(long, value_enum, value_name = "ALGORITMO")]
+    echo_canceller: Option<EcArg>,
+    /// Liga/desliga a supressão de ruído, sobrescrevendo o config.toml
+    #[arg(long, value_enum, value_name = "on|off")]
+    noise_suppression: Option<OnOff>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum EcArg {
+    Off,
+    Speex,
+    Webrtc,
+    Webrtc3,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum OnOff {
+    On,
+    Off,
+}
+
+impl From<EcArg> for EchoCanceller {
+    fn from(a: EcArg) -> Self {
+        match a {
+            EcArg::Off => EchoCanceller::Off,
+            EcArg::Speex => EchoCanceller::Speex,
+            EcArg::Webrtc => EchoCanceller::Webrtc,
+            EcArg::Webrtc3 => EchoCanceller::Webrtc3,
+        }
+    }
 }
 
 fn log_level(verbose: u8) -> u32 {
@@ -148,6 +179,8 @@ fn run(cli: &Cli, args: &RunArgs) -> ExitCode {
     let opts = SessionOptions {
         log_level: log_level(cli.verbose),
         null_audio: args.null_audio,
+        echo_canceller: args.echo_canceller.map(Into::into),
+        noise_suppression: args.noise_suppression.map(|v| matches!(v, OnOff::On)),
     };
     let (session, events) = match Session::start(cfg, opts) {
         Ok(v) => v,

@@ -47,7 +47,32 @@ pub struct AccountSection {
     pub transport: Transport,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+/// Cancelamento de eco (medido em `crates/pjsua/tests/echo_processing.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EchoCanceller {
+    /// Sem cancelamento de eco (nem pré-processamento de ruído).
+    Off,
+    /// Speex (padrão do PJSIP): eco + denoise sempre ligado.
+    #[default]
+    Speex,
+    /// WebRTC antigo: eco + supressão de ruído opcional.
+    Webrtc,
+    /// WebRTC AEC3: eco + supressão de ruído opcional (~12 dB) + ganho automático opcional.
+    Webrtc3,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EchoAggressiveness {
+    #[default]
+    Default,
+    Conservative,
+    Moderate,
+    Aggressive,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AudioSection {
     /// Id ou parte do nome do dispositivo (veja `alolinux devices`). Vazio = padrão.
@@ -55,6 +80,35 @@ pub struct AudioSection {
     pub playback_device: Option<String>,
     /// Cancelador de eco em ms (0 desliga). Vazio = padrão do PJSIP.
     pub echo_tail_ms: Option<u32>,
+    #[serde(default)]
+    pub echo_canceller: EchoCanceller,
+    /// Supressão de ruído (só com `webrtc`/`webrtc3`; o `speex` sempre suprime).
+    #[serde(default = "default_true")]
+    pub noise_suppression: bool,
+    /// Agressividade da supressão do ECO (só `webrtc`); não controla ruído.
+    #[serde(default)]
+    pub echo_aggressiveness: EchoAggressiveness,
+    /// Ganho automático do microfone (só com `webrtc3`).
+    #[serde(default)]
+    pub auto_gain: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for AudioSection {
+    fn default() -> Self {
+        AudioSection {
+            capture_device: None,
+            playback_device: None,
+            echo_tail_ms: None,
+            echo_canceller: EchoCanceller::default(),
+            noise_suppression: true,
+            echo_aggressiveness: EchoAggressiveness::default(),
+            auto_gain: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -116,9 +170,24 @@ transport = "udp"               # "udp" ou "tcp"
 
 [audio]
 # Veja os dispositivos com: alolinux devices
-# capture_device = "plughw:CARD=USB"   # ALSA direto no hardware
-# playback_device = "plughw:CARD=USB"
+# Em desktops com PipeWire/PulseAudio use "pipewire" (ou "default"). Dispositivos
+# "hw:"/"plughw:" falam direto com a placa e normalmente estão ocupados pelo servidor de som.
+# capture_device = "pipewire"
+# playback_device = "pipewire"
 # echo_tail_ms = 200
+
+# Processamento da voz. Valores medidos com sinal SINTÉTICO (crates/pjsua/tests/echo_processing.rs),
+# que não substitui testar de ouvido na sua sala e com o seu fone:
+#   echo_canceller = "off" | "speex" | "webrtc" | "webrtc3"   (padrão: speex)
+#   - speex:   eco + denoise do Speex, sempre ligado (ruído constante: -8 a -11 dB)
+#   - webrtc3: eco + supressão ligada por noise_suppression (ruído constante: -10 a -12 dB)
+#              + ganho automático opcional (auto_gain, ainda não medido)
+#   - webrtc:  eco + supressão ligada por noise_suppression (ruído constante: ~ -6 dB)
+#   Compare ouvindo: alolinux run --echo-canceller webrtc3   (e depois speex)
+# echo_canceller = "speex"
+# noise_suppression = true          # só webrtc e webrtc3
+# echo_aggressiveness = "default"   # "default"|"conservative"|"moderate"|"aggressive" (só webrtc; afeta o ECO, não o ruído)
+# auto_gain = false                 # só webrtc3
 
 [network]
 local_port = 0
@@ -236,6 +305,25 @@ mod tests {
         assert_eq!(c.network.keepalive_secs, 15);
         assert_eq!(c.codecs[0], "opus");
         assert!(c.audio.capture_device.is_none());
+    }
+
+    #[test]
+    fn audio_defaults_and_overrides() {
+        let c = Config::parse(MIN).unwrap();
+        assert_eq!(c.audio.echo_canceller, EchoCanceller::Speex);
+        assert!(c.audio.noise_suppression);
+        assert!(!c.audio.auto_gain);
+
+        let c = Config::parse(&format!(
+            "{MIN}\n[audio]\necho_canceller = \"webrtc\"\necho_aggressiveness = \"aggressive\"\nnoise_suppression = false\nauto_gain = true\n"
+        ))
+        .unwrap();
+        assert_eq!(c.audio.echo_canceller, EchoCanceller::Webrtc);
+        assert_eq!(c.audio.echo_aggressiveness, EchoAggressiveness::Aggressive);
+        assert!(!c.audio.noise_suppression);
+        assert!(c.audio.auto_gain);
+
+        assert!(Config::parse(&format!("{MIN}\n[audio]\necho_canceller = \"xyz\"\n")).is_err());
     }
 
     #[test]

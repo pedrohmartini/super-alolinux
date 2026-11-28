@@ -66,6 +66,71 @@ impl Transport {
     }
 }
 
+/// Algoritmo de cancelamento de eco (medido em `tests/echo_processing.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EchoAlgorithm {
+    /// Speex AEC (padrão do PJSIP): eco + denoise do pré-processador Speex, **sempre ligado**
+    /// (a flag `noise_suppression` não o afeta). Sem controle de ganho.
+    #[default]
+    Speex,
+    /// WebRTC AEC (antigo): eco + supressão de ruído (a flag `noise_suppression` liga).
+    Webrtc,
+    /// WebRTC AEC3: eco + supressão de ruído (~12 dB, ligada pela flag) + ganho automático opcional.
+    Webrtc3,
+}
+
+/// Agressividade da supressão do **eco** (modo NLP). Só afeta o `Webrtc` antigo; não controla ruído.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EchoAggressiveness {
+    #[default]
+    Default,
+    Conservative,
+    Moderate,
+    Aggressive,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct EchoConfig {
+    pub algorithm: EchoAlgorithm,
+    /// Supressão de ruído (só tem efeito com `Webrtc` e `Webrtc3`; o Speex sempre suprime).
+    pub noise_suppression: bool,
+    pub aggressiveness: EchoAggressiveness,
+    /// Controle automático de ganho (só tem efeito com `Webrtc3`).
+    pub auto_gain: bool,
+}
+
+impl EchoConfig {
+    /// Valor de `ec_options` do PJSIP. Sempre inclui `USE_SW_ECHO` (os dispositivos ALSA
+    /// não têm cancelador de eco próprio).
+    pub fn options(&self) -> u32 {
+        let mut o = match self.algorithm {
+            EchoAlgorithm::Speex => sys::pjmedia_echo_flag_PJMEDIA_ECHO_SPEEX,
+            EchoAlgorithm::Webrtc => sys::pjmedia_echo_flag_PJMEDIA_ECHO_WEBRTC,
+            EchoAlgorithm::Webrtc3 => sys::pjmedia_echo_flag_PJMEDIA_ECHO_WEBRTC_AEC3,
+        } | sys::pjmedia_echo_flag_PJMEDIA_ECHO_USE_SW_ECHO;
+        if self.noise_suppression {
+            o |= sys::pjmedia_echo_flag_PJMEDIA_ECHO_USE_NOISE_SUPPRESSOR;
+        }
+        if self.auto_gain {
+            o |= sys::pjmedia_echo_flag_PJMEDIA_ECHO_USE_GAIN_CONTROLLER;
+        }
+        o | match self.aggressiveness {
+            EchoAggressiveness::Default => {
+                sys::pjmedia_echo_flag_PJMEDIA_ECHO_AGGRESSIVENESS_DEFAULT
+            }
+            EchoAggressiveness::Conservative => {
+                sys::pjmedia_echo_flag_PJMEDIA_ECHO_AGGRESSIVENESS_CONSERVATIVE
+            }
+            EchoAggressiveness::Moderate => {
+                sys::pjmedia_echo_flag_PJMEDIA_ECHO_AGGRESSIVENESS_MODERATE
+            }
+            EchoAggressiveness::Aggressive => {
+                sys::pjmedia_echo_flag_PJMEDIA_ECHO_AGGRESSIVENESS_AGGRESSIVE
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct EndpointConfig {
     pub transport: Transport,
@@ -83,6 +148,8 @@ pub struct EndpointConfig {
     pub no_vad: bool,
     /// Tamanho do cancelador de eco em ms (`None` = padrão do PJSIP; `Some(0)` = desligado).
     pub echo_tail_ms: Option<u32>,
+    /// Algoritmo de eco e processamento de ruído.
+    pub echo: EchoConfig,
     /// 0..=5 (1 = só erros). Os logs vão para o stdout do processo.
     pub log_level: u32,
     pub user_agent: String,
@@ -99,6 +166,7 @@ impl Default for EndpointConfig {
             null_audio: false,
             no_vad: false,
             echo_tail_ms: None,
+            echo: EchoConfig::default(),
             log_level: 1,
             user_agent: concat!("SuperAloLinux/", env!("CARGO_PKG_VERSION")).to_string(),
         }
@@ -504,6 +572,7 @@ unsafe fn init_inner(cfg: &EndpointConfig) -> Result<()> {
     let mut media: sys::pjsua_media_config = std::mem::zeroed();
     sys::pjsua_media_config_default(&mut media);
     media.no_vad = cfg.no_vad as _;
+    media.ec_options = cfg.echo.options();
     if let Some(tail) = cfg.echo_tail_ms {
         media.ec_tail_len = tail;
     }
@@ -651,6 +720,41 @@ mod tests {
         let err = resolve_device(&devs, "card", false).unwrap_err();
         assert!(err.message.contains("ambíguo"), "{err}");
         assert!(resolve_device(&devs, "99", true).is_err());
+    }
+
+    #[test]
+    fn echo_options_bits() {
+        use sys::*;
+        let base = pjmedia_echo_flag_PJMEDIA_ECHO_USE_SW_ECHO;
+        let d = EchoConfig::default();
+        assert_eq!(d.options(), pjmedia_echo_flag_PJMEDIA_ECHO_SPEEX | base);
+
+        let c = EchoConfig {
+            algorithm: EchoAlgorithm::Webrtc3,
+            noise_suppression: true,
+            aggressiveness: EchoAggressiveness::Default,
+            auto_gain: true,
+        };
+        let o = c.options();
+        assert_eq!(o & pjmedia_echo_flag_PJMEDIA_ECHO_ALGO_MASK, 4);
+        assert_ne!(o & pjmedia_echo_flag_PJMEDIA_ECHO_USE_NOISE_SUPPRESSOR, 0);
+        assert_ne!(o & pjmedia_echo_flag_PJMEDIA_ECHO_USE_GAIN_CONTROLLER, 0);
+        assert_ne!(o & base, 0);
+
+        let a = EchoConfig {
+            algorithm: EchoAlgorithm::Webrtc,
+            aggressiveness: EchoAggressiveness::Aggressive,
+            ..Default::default()
+        };
+        assert_eq!(a.options() & pjmedia_echo_flag_PJMEDIA_ECHO_ALGO_MASK, 3);
+        assert_eq!(
+            a.options() & pjmedia_echo_flag_PJMEDIA_ECHO_AGGRESSIVENESS_MASK,
+            pjmedia_echo_flag_PJMEDIA_ECHO_AGGRESSIVENESS_AGGRESSIVE
+        );
+        assert_eq!(
+            a.options() & pjmedia_echo_flag_PJMEDIA_ECHO_USE_NOISE_SUPPRESSOR,
+            0
+        );
     }
 
     #[test]
