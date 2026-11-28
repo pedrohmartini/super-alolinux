@@ -1,10 +1,19 @@
 [package]
 name = "pjsua-sys"
-description = "Super AloLinux: softphone SIP para FreePBX"
+description = "Bindings FFI brutos para o PJSIP (pjsua), compilado do código-fonte"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
+links = "pjproject"
+build = "build.rs"
 
 [dependencies]
+
+[build-dependencies]
+bindgen = "0.72"
+sha2 = "0.10"
+
+[lib]
+doctest = false

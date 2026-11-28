@@ -1,7 +1,7 @@
 # Super AloLinux
 
 Softphone SIP para Linux, escrito em Rust, para uso interno com servidor **FreePBX**.
-Usa o **PJSIP** (pjsua) via FFI para SIP, RTP, codecs e áudio (ALSA ou PulseAudio).
+Usa o **PJSIP** (pjsua) via FFI para SIP, RTP, codecs e áudio (ALSA; dispositivos diretos ou via PulseAudio/PipeWire).
 
 > Em desenvolvimento. Veja o andamento em [ROTEIRO.md](ROTEIRO.md).
 
@@ -9,7 +9,7 @@ Usa o **PJSIP** (pjsua) via FFI para SIP, RTP, codecs e áudio (ALSA ou PulseAud
 
 ```bash
 sudo apt install build-essential pkg-config libclang-dev libopus-dev \
-  libssl-dev libasound2-dev libpulse-dev uuid-dev libgtk-4-dev
+  libssl-dev libasound2-dev uuid-dev libgtk-4-dev
 ```
 
 Rust estável (edição 2021). O primeiro `cargo build` compila o pjproject.

@@ -10,7 +10,7 @@ Roteiro de desenvolvimento: [ROTEIRO.md](ROTEIRO.md) — leia antes de começar 
 - **Pilha SIP:** PJSIP (pjproject, API `pjsua`) via **FFI**, compilado **a partir do código-fonte** pelo `build.rs` do crate `-sys`. Não usar Rust puro para SIP/RTP.
 - **Licença:** GPL-2.0-or-later (exigência do PJSIP).
 - **Interface:** CLI na fase 2, **GTK4** (`gtk4-rs`) na fase 4.
-- **Áudio:** PJSIP com backend **ALSA e PulseAudio selecionáveis**. O usuário tem melhor supressão de ruído com ALSA no Linphone, então ALSA deve ser tratado como opção de primeira classe (não só fallback).
+- **Áudio:** o pjproject 2.18 só tem backend **ALSA** no Linux (não existe backend PulseAudio nativo). "ALSA × Pulse" = escolha do **dispositivo ALSA**: `hw:`/`plughw:` (direto no hardware) ou `default`/`pulse`/`pipewire` (via servidor de som). O usuário tem melhor supressão de ruído com ALSA direto no Linphone, então a seleção de dispositivo é de primeira classe.
 - **Servidor de teste:** Asterisk + PJSIP em Docker (dia a dia) e FreePBX real em VM KVM/QEMU (validação final).
 - **Plataformas-alvo:** Debian testing (desenvolvimento), Ubuntu 24.04 e Ubuntu 26.04. Não usar nada que exija toolchain/libs mais novas do que as disponíveis nelas sem checar.
 - **Idioma:** código e identificadores em inglês; documentação, mensagens de commit e interface voltada ao usuário em português (pt-BR).
@@ -47,7 +47,7 @@ cargo fmt --all
 docker compose -f docker/docker-compose.yml up -d   # Asterisk de teste
 ```
 
-Dependências de sistema (Debian/Ubuntu): `build-essential pkg-config libclang-dev libopus-dev libssl-dev libasound2-dev libpulse-dev uuid-dev libgtk-4-dev`. SRTP e Speex vêm embutidos no pjproject.
+Dependências de sistema (Debian/Ubuntu): `build-essential pkg-config libclang-dev libopus-dev libssl-dev libasound2-dev uuid-dev libgtk-4-dev`. SRTP e Speex vêm embutidos no pjproject.
 
 ## Convenções
 
