@@ -79,9 +79,9 @@ password = "teste1001"
         &mut notices,
         20,
         "chamada atendida",
-        |m, _| m.call.as_ref().is_some_and(|c| c.is_connected()),
+        |m, _| m.current().is_some_and(|c| c.is_connected()),
     );
-    let call = model.call.clone().unwrap();
+    let call = model.current().cloned().unwrap();
     assert_eq!(call.peer, "600");
     assert!(!model.can_dial());
 

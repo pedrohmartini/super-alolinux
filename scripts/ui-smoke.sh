@@ -17,7 +17,7 @@ fail=0
 cargo build -q -p alolinux-ui -p alolinux-cli || exit 2
 mkdir -p "$OUT"
 
-for ext in 1001 1002; do
+for ext in 1001 1002 1003; do
   printf 'codecs = ["PCMU"]\n[account]\nserver = "127.0.0.1"\nusername = "%s"\n' $ext > "$TMP/$ext.toml"
 done
 
@@ -58,16 +58,16 @@ shot 01-idle
 echo "== A) ligar para 1002 digitando + Enter, DTMF pelo teclado da tela, desligar"
 cli 1002 teste1002 "$TMP/callee.log" --auto-answer --exit-after-call
 wait_for "$TMP/callee.log" "registrado" 15 || { echo "  1002 não registrou"; fail=1; }
-click 200 206; xdotool type --delay 60 1002; xdotool key Return
+click 200 246; xdotool type --delay 60 1002; xdotool key Return
 check "1002 atendeu (CONFIRMED)" wait_for "$TMP/callee.log" "estado: CONFIRMED" 15
 sleep 1; shot 02-in-call
-click 118 458; click 118 458                      # mudo liga e desliga (não deve dar erro)
-click 282 458; sleep 0.5; shot 03-keypad          # abre o teclado
-click 199 460; click 126 534; click 274 608       # 5 7 #
+click 122 459; click 122 459                      # mudo liga e desliga (não deve dar erro)
+click 278 459; sleep 0.5; shot 03-keypad          # abre o teclado
+click 199 539; click 126 613; click 274 687       # 5 7 #
 sleep 1
 digits=$(grep -o 'DTMF recebido: .' "$TMP/callee.log" | sed 's/DTMF recebido: //' | tr -d '\n')
 check "1002 recebeu os tons 57# (recebeu: '$digits')" test "$digits" = "57#"
-click 200 308                                     # desligar (layout com teclado aberto)
+click 200 387                                     # desligar (layout com teclado aberto)
 check "1002 viu o desligamento" wait_for "$TMP/callee.log" "DISCONNECTED" 10
 sleep 1; shot 04-after-hangup
 
@@ -75,7 +75,7 @@ echo "== B) chamada recebida: atender pela tela"
 cli 1002 teste1002 "$TMP/caller.log" --call 1001 --duration 4
 sleep 3
 shot 05-incoming
-click 256 458                                     # atender
+click 256 498                                     # atender
 check "1002 viu a chamada atendida" wait_for "$TMP/caller.log" "estado: CONFIRMED" 10
 wait_for "$TMP/caller.log" "DISCONNECTED" 15
 sleep 1
@@ -83,30 +83,76 @@ sleep 1
 echo "== C) chamada recebida: recusar pela tela"
 cli 1002 teste1002 "$TMP/caller2.log" --call 1001 --duration 4
 sleep 4
-click 144 458                                     # recusar
+click 144 498                                     # recusar
 check "1002 viu o fim da chamada sem atendimento" wait_for "$TMP/caller2.log" "DISCONNECTED" 10
 sleep 1; shot 06-after-decline
 
 echo "== D) fechar a janela durante uma chamada"
 cli 1002 teste1002 "$TMP/caller3.log" --call 1001 --duration 30
-sleep 4; click 256 458
+sleep 4; click 256 498
 check "chamada atendida" wait_for "$TMP/caller3.log" "estado: CONFIRMED" 10
 click 372 28                                      # fecha a janela
 check "1002 viu o desligamento limpo" wait_for "$TMP/caller3.log" "DISCONNECTED (200" 10
 sleep 2
 check "a interface encerrou" bash -c '! pgrep -x super-alolinux >/dev/null'
 
-echo "== E) primeira execução: configurar pela tela, salvar e registrar (ramal 1002)"
+echo "== E) chamada em espera: atender a segunda coloca a primeira em espera; retomar troca"
+GDK_BACKEND=x11 GSK_RENDERER=cairo LIBGL_ALWAYS_SOFTWARE=1 ALOLINUX_PASSWORD=teste1001 \
+  dbus-run-session -- "$GUI" --config "$TMP/1001.toml" --null-audio > "$TMP/gui3.log" 2>&1 &
+sleep 5
+cli 1002 teste1002 "$TMP/f1.log" --call 1001 --duration 40
+sleep 4; click 256 498                            # atende a primeira (1002)
+check "1002 conectou" wait_for "$TMP/f1.log" "estado: CONFIRMED" 10
+cli 1003 teste1003 "$TMP/f2.log" --call 1001 --duration 40
+sleep 4; shot 10-waiting
+click 354 575                                     # atender a chamada em espera (verde)
+check "1003 conectou" wait_for "$TMP/f2.log" "estado: CONFIRMED" 10
+sleep 2; shot 11-second-active
+click 312 575                                     # retomar a 1002 (troca)
+sleep 2; shot 12-swapped
+click 200 459                                     # espera a 1002 de novo
+sleep 2; shot 13-all-held
+click 372 28                                      # fecha a janela: encerra todas
+check "1002 viu o desligamento" wait_for "$TMP/f1.log" "DISCONNECTED" 10
+check "1003 viu o desligamento" wait_for "$TMP/f2.log" "DISCONNECTED" 10
+sleep 2
+
+echo "== G) nova chamada (consulta) e transferência assistida pela tela"
+pkill -x alolinux; sleep 2   # sobras do cenário anterior
+GDK_BACKEND=x11 GSK_RENDERER=cairo LIBGL_ALWAYS_SOFTWARE=1 ALOLINUX_PASSWORD=teste1001 \
+  dbus-run-session -- "$GUI" --config "$TMP/1001.toml" --null-audio > "$TMP/gui4.log" 2>&1 &
+sleep 5
+cli 1002 teste1002 "$TMP/g1.log" --call 1001 --duration 40
+sleep 4; click 256 498                            # atende a 1002
+check "1002 conectou" wait_for "$TMP/g1.log" "estado: CONFIRMED" 10
+cli 1003 teste1003 "$TMP/g2.log" --auto-answer --exit-after-call
+check "1003 registrou" wait_for "$TMP/g2.log" "registrado" 15
+click 122 537                                     # nova chamada
+sleep 1; shot 14-add-call-dialog
+xdotool type --delay 60 1003; xdotool key Return
+check "1003 atendeu a consulta" wait_for "$TMP/g2.log" "estado: CONFIRMED" 15
+sleep 2; shot 15-consulting
+click 278 537                                     # transferir
+sleep 1; shot 16-transfer-dialog
+click 200 427                                     # "Para 1002": assistida (1002 em espera -> 1003)
+sleep 4
+chans=$(docker exec alolinux-asterisk asterisk -rx 'core show channels concise')
+check "1002 e 1003 ficaram ligados entre si" bash -c "echo '$chans' | grep -q 'PJSIP/1002-' && echo '$chans' | grep -q 'PJSIP/1003-'"
+check "1001 saiu da chamada" bash -c "! echo '$chans' | grep -q 'PJSIP/1001-'"
+shot 17-after-transfer
+click 372 28; sleep 2
+
+echo "== F) primeira execução: configurar pela tela, salvar e registrar (ramal 1002)"
 NEW="$TMP/novo/config.toml"
 GDK_BACKEND=x11 GSK_RENDERER=cairo LIBGL_ALWAYS_SOFTWARE=1 ALOLINUX_KEYRING=off \
   dbus-run-session -- "$GUI" --config "$NEW" --null-audio > "$TMP/gui2.log" 2>&1 &
 sleep 6; shot 07-first-run
-click 150 184; xdotool type --delay 50 "127.0.0.1"
-click 150 239; xdotool type --delay 50 "1002"
-click 150 294; xdotool type --delay 50 "teste1002"
-click 150 349; xdotool type --delay 50 "Teste Dois"
+click 150 264; xdotool type --delay 50 "127.0.0.1"
+click 150 319; xdotool type --delay 50 "1002"
+click 150 374; xdotool type --delay 50 "teste1002"
+click 150 429; xdotool type --delay 50 "Teste Dois"
 shot 08-first-run-filled
-click 347 57                                         # Salvar
+click 347 117                                        # Salvar
 check "config.toml criado" wait_file "$NEW" 15
 check "permissão 600 (modo: $(stat -c %a "$NEW" 2>/dev/null))" test "$(stat -c %a "$NEW" 2>/dev/null)" = "600"
 check "servidor e ramal gravados" bash -c "grep -q 'server = \"127.0.0.1\"' '$NEW' && grep -q 'username = \"1002\"' '$NEW'"

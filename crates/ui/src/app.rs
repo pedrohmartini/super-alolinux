@@ -7,7 +7,7 @@ use alolinux_core::secrets::{
 };
 use alolinux_core::{
     call_ended_text, call_state_text, enumerate_audio_devices, registration_text, AudioDevice,
-    Backend, BackendEvent, CallId, CallModel, Command, Config, Notice, Registration,
+    Backend, BackendEvent, CallId, CallInfo, CallModel, Command, Config, Notice, Registration,
     SessionOptions,
 };
 use gtk::{gio, glib};
@@ -39,6 +39,14 @@ struct Widgets {
     incoming_controls: gtk::Box,
     mute_button: gtk::ToggleButton,
     keypad_button: gtk::ToggleButton,
+    hold_button: gtk::Button,
+    add_button: gtk::Button,
+    transfer_button: gtk::Button,
+    /// Aviso de chamada em espera (outra chamada tocando durante a conversa).
+    waiting_box: gtk::Box,
+    waiting_label: gtk::Label,
+    /// Lista das chamadas que colocamos em espera.
+    held_box: gtk::Box,
     /// Teclado DTMF da tela de chamada e teclado da tela de discagem (preenchidos em `wire`).
     keypad: gtk::Grid,
     dial_keypad: gtk::Grid,
@@ -221,25 +229,149 @@ impl App {
     }
 
     fn hangup(&self) {
-        let id = self.model.borrow().call.as_ref().map(|c| c.id);
+        let id = self.model.borrow().current().map(|c| c.id);
         if let Some(id) = id {
             self.send(Command::Hangup(id));
         }
     }
 
-    fn answer(&self) {
-        let id = self.model.borrow().call.as_ref().map(|c| c.id);
+    /// Chamada recebida que "atender"/"recusar" devem tratar: a em foco, se estiver tocando;
+    /// senão a que chegou durante a conversa.
+    fn ringing_id(&self) -> Option<CallId> {
+        let m = self.model.borrow();
+        m.current()
+            .filter(|c| c.is_ringing_incoming())
+            .or_else(|| m.waiting())
+            .map(|c| c.id)
+    }
+
+    /// Coloca em espera a chamada em conversa (se houver) antes de atender/discar outra.
+    fn hold_current(&self) {
+        let id = self
+            .model
+            .borrow()
+            .current()
+            .filter(|c| c.is_connected())
+            .map(|c| c.id);
         if let Some(id) = id {
+            self.send(Command::Hold(id));
+        }
+    }
+
+    fn answer(&self) {
+        if let Some(id) = self.ringing_id() {
+            self.hold_current();
             self.send(Command::Answer(id));
         }
     }
 
     fn decline(&self) {
-        let id = self.model.borrow().call.as_ref().map(|c| c.id);
-        if let Some(id) = id {
+        if let Some(id) = self.ringing_id() {
             self.declined.set(Some(id));
             self.send(Command::Reject(id));
         }
+    }
+
+    fn hold(&self) {
+        self.hold_current();
+    }
+
+    /// Retoma uma chamada em espera; a que estava em conversa vai para espera (troca).
+    fn resume(&self, id: CallId) {
+        self.hold_current();
+        self.send(Command::Resume(id));
+    }
+
+    fn hangup_call(&self, id: CallId) {
+        self.send(Command::Hangup(id));
+    }
+
+    /// Nova chamada com a atual em espera (consulta, antes de uma transferência assistida).
+    fn dial_second(&self, target: &str) {
+        let target = target.trim();
+        if target.is_empty() || self.dial_pending.get() || !self.model.borrow().can_add_call() {
+            return;
+        }
+        self.dial_pending.set(true);
+        self.hold_current();
+        self.send(Command::Call(target.to_string()));
+    }
+
+    fn add_call_dialog(self: &Rc<Self>) {
+        if !self.model.borrow().can_add_call() {
+            return;
+        }
+        let entry = number_entry();
+        let dialog = adw::AlertDialog::new(
+            Some("Nova chamada"),
+            Some("A chamada atual ficará em espera."),
+        );
+        dialog.add_responses(&[("cancel", "Cancelar"), ("call", "Ligar")]);
+        dialog.set_response_appearance("call", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("call"));
+        dialog.set_close_response("cancel");
+        dialog.set_extra_child(Some(&entry));
+        let focus_entry = entry.clone();
+        let weak = Rc::downgrade(self);
+        dialog.connect_response(None, move |_, response| {
+            if let (Some(a), "call") = (weak.upgrade(), response) {
+                a.dial_second(&entry.text());
+            }
+        });
+        dialog.present(Some(&self.w.window));
+        glib::idle_add_local_once(move || {
+            focus_entry.grab_focus();
+        });
+    }
+
+    fn transfer_dialog(self: &Rc<Self>) {
+        let (cur, held) = {
+            let m = self.model.borrow();
+            let cur = m.current().filter(|c| c.is_connected()).map(|c| c.id);
+            let held = m.held().next().map(|c| (c.id, c.peer.clone()));
+            (cur, held)
+        };
+        let Some(cur) = cur else { return };
+        let entry = number_entry();
+        let dialog = adw::AlertDialog::new(
+            Some("Transferir chamada"),
+            Some("Digite o destino para transferir agora (cega)."),
+        );
+        dialog.add_responses(&[("cancel", "Cancelar"), ("blind", "Transferir")]);
+        if let Some((_, peer)) = &held {
+            dialog.set_body(&format!(
+                "Digite o destino para transferir agora (cega), ou transfira esta chamada para {peer}, que está em espera (assistida)."
+            ));
+            dialog.add_response("attended", &format!("Para {peer}"));
+        }
+        dialog.set_response_appearance("blind", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("blind"));
+        dialog.set_close_response("cancel");
+        dialog.set_extra_child(Some(&entry));
+        let focus_entry = entry.clone();
+        let weak = Rc::downgrade(self);
+        dialog.connect_response(None, move |_, response| {
+            let Some(a) = weak.upgrade() else { return };
+            match (response, &held) {
+                ("blind", _) => {
+                    let target = entry.text().trim().to_string();
+                    if target.is_empty() {
+                        a.toast("Informe o destino da transferência");
+                    } else {
+                        a.send(Command::Transfer(cur, target));
+                    }
+                }
+                // A chamada em espera é transferida para quem estamos falando agora.
+                ("attended", Some((held_id, _))) => {
+                    a.send(Command::TransferAttended(*held_id, cur))
+                }
+                _ => {}
+            }
+        });
+        dialog.present(Some(&self.w.window));
+        glib::idle_add_local_once(move || {
+            focus_entry.grab_focus();
+        });
     }
 
     fn toggle_mute(&self, muted: bool) {
@@ -251,8 +383,7 @@ impl App {
         let call_id = self
             .model
             .borrow()
-            .call
-            .as_ref()
+            .current()
             .filter(|c| c.is_connected())
             .map(|c| c.id);
         match call_id {
@@ -343,7 +474,7 @@ impl App {
     /// Valida o que dá na hora, guarda a senha no chaveiro EM OUTRA THREAD (com limite de
     /// tempo), grava o `config.toml` e reinicia a sessão SIP. O resultado vem por avisos.
     fn save_settings(self: &Rc<Self>, saved: SavedSettings) -> Result<String, String> {
-        if self.model.borrow().call.is_some() {
+        if !self.model.borrow().calls.is_empty() {
             return Err("Termine a chamada antes de salvar.".into());
         }
         let path = self
@@ -442,7 +573,7 @@ impl App {
         let notices = self.model.borrow_mut().apply(&ev, Instant::now());
         for n in notices {
             match n {
-                Notice::IncomingCall { from, .. } => {
+                Notice::IncomingCall { from, .. } | Notice::IncomingWhileBusy { from, .. } => {
                     let note = gio::Notification::new("Chamada recebida");
                     note.set_body(Some(&from));
                     note.set_priority(gio::NotificationPriority::Urgent);
@@ -450,9 +581,6 @@ impl App {
                     note.add_button("Recusar", "app.decline");
                     self.app.send_notification(Some(NOTIFICATION_ID), &note);
                     self.w.window.present();
-                }
-                Notice::IncomingWhileBusy { call_id, .. } => {
-                    self.send(Command::Busy(call_id));
                 }
                 Notice::CallEnded { call_id, .. } => {
                     self.app.withdraw_notification(NOTIFICATION_ID);
@@ -487,44 +615,110 @@ impl App {
             });
         }
 
-        match &m.call {
-            None => {
-                w.stack.set_visible_child_name("dial");
-                let can = m.can_dial() && !self.dial_pending.get();
-                w.dial_button
-                    .set_sensitive(can && !w.entry.text().trim().is_empty());
-                w.entry
-                    .set_sensitive(can || m.registration == Registration::Registered);
-                w.mute_button.set_active(false);
-                w.keypad_button.set_active(false);
-            }
+        let cur = m.current().cloned();
+        let waiting = m.waiting().cloned();
+        let held: Vec<CallInfo> = m.held().cloned().collect();
+        let (can_add, muted, no_calls) = (m.can_add_call(), m.muted, m.calls.is_empty());
+        let can_dial = m.can_dial();
+        let registered = m.registration == Registration::Registered;
+        drop(m);
+
+        if no_calls {
+            w.stack.set_visible_child_name("dial");
+            let can = can_dial && !self.dial_pending.get();
+            w.dial_button
+                .set_sensitive(can && !w.entry.text().trim().is_empty());
+            w.entry.set_sensitive(can || registered);
+            w.mute_button.set_active(false);
+            w.keypad_button.set_active(false);
+            return;
+        }
+
+        w.stack.set_visible_child_name("call");
+        match &cur {
             Some(c) => {
-                w.stack.set_visible_child_name("call");
                 w.avatar.set_text(Some(&c.peer));
                 w.peer
                     .set_text(if c.peer.is_empty() { "…" } else { &c.peer });
                 let ringing = c.is_ringing_incoming();
+                let connected = c.is_connected();
                 w.incoming_controls.set_visible(ringing);
                 w.in_call_controls.set_visible(!ringing);
-                w.keypad_button.set_sensitive(c.is_connected());
-                w.mute_button.set_sensitive(c.is_connected());
-                if w.mute_button.is_active() != m.muted {
-                    w.mute_button.set_active(m.muted);
+                w.keypad_button.set_sensitive(connected);
+                w.mute_button.set_sensitive(connected);
+                w.hold_button.set_sensitive(connected);
+                w.transfer_button.set_sensitive(connected);
+                w.add_button
+                    .set_sensitive(can_add && !self.dial_pending.get());
+                if w.mute_button.is_active() != muted {
+                    w.mute_button.set_active(muted);
                 }
-                if !c.is_connected() {
+                if !connected {
                     w.keypad_button.set_active(false);
                 }
                 w.keypad.set_visible(w.keypad_button.is_active());
-                drop(m);
-                self.render_call_state();
+            }
+            None => {
+                // Só há chamadas em espera: nada em conversa.
+                w.avatar.set_text(None);
+                w.peer.set_text("Em espera");
+                w.incoming_controls.set_visible(false);
+                w.in_call_controls.set_visible(false);
+                w.keypad.set_visible(false);
+                w.keypad_button.set_active(false);
             }
         }
+
+        // Chamada tocando durante a conversa.
+        w.waiting_box.set_visible(waiting.is_some());
+        if let Some(c) = &waiting {
+            w.waiting_label
+                .set_text(&format!("Chamada em espera: {}", c.peer));
+            // Os botões da tela principal tratam a chamada em foco; aqui só há o "atender".
+        }
+
+        // Chamadas que colocamos em espera.
+        while let Some(child) = w.held_box.first_child() {
+            w.held_box.remove(&child);
+        }
+        w.held_box.set_visible(!held.is_empty());
+        for c in &held {
+            let row = gtk::Box::builder().spacing(8).build();
+            let label = gtk::Label::builder()
+                .label(format!("{} • em espera", c.peer))
+                .hexpand(true)
+                .xalign(0.0)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .build();
+            let resume = gtk::Button::builder()
+                .icon_name("media-playback-start-symbolic")
+                .tooltip_text("Retomar")
+                .action_name("app.resume")
+                .action_target(&c.id.to_variant())
+                .build();
+            let hang = gtk::Button::builder()
+                .icon_name("call-stop-symbolic")
+                .tooltip_text("Desligar")
+                .action_name("app.hangup-call")
+                .action_target(&c.id.to_variant())
+                .build();
+            for b in [&resume, &hang] {
+                b.add_css_class("flat");
+            }
+            row.append(&label);
+            row.append(&resume);
+            row.append(&hang);
+            w.held_box.append(&row);
+        }
+        self.render_call_state();
     }
 
     fn render_call_state(&self) {
         let m = self.model.borrow();
-        if let Some(c) = &m.call {
+        if let Some(c) = m.current() {
             self.w.state.set_text(&call_state_text(c, Instant::now()));
+        } else if !m.calls.is_empty() {
+            self.w.state.set_text("Retome uma chamada abaixo");
         }
     }
 
@@ -582,6 +776,50 @@ impl App {
             }
         ));
 
+        w.hold_button.connect_clicked(glib::clone!(
+            #[strong]
+            weak,
+            move |_| {
+                if let Some(a) = weak.upgrade() {
+                    a.hold();
+                }
+            }
+        ));
+        w.add_button.connect_clicked(glib::clone!(
+            #[strong]
+            weak,
+            move |_| {
+                if let Some(a) = weak.upgrade() {
+                    a.add_call_dialog();
+                }
+            }
+        ));
+        w.transfer_button.connect_clicked(glib::clone!(
+            #[strong]
+            weak,
+            move |_| {
+                if let Some(a) = weak.upgrade() {
+                    a.transfer_dialog();
+                }
+            }
+        ));
+
+        // Ações com o id da chamada (linhas da lista de espera).
+        for (name, f) in [
+            ("resume", App::resume as fn(&App, CallId)),
+            ("hangup-call", App::hangup_call),
+        ] {
+            let action = gio::SimpleAction::new(name, Some(glib::VariantTy::INT32));
+            let weak = Rc::downgrade(self);
+            action.connect_activate(move |_, param| {
+                if let (Some(a), Some(id)) = (weak.upgrade(), param.and_then(|p| p.get::<CallId>()))
+                {
+                    f(&a, id);
+                }
+            });
+            self.app.add_action(&action);
+        }
+
         for grid in [&w.dial_keypad, &w.keypad] {
             let weak = Rc::downgrade(self);
             fill_keypad(grid, move |d| {
@@ -628,7 +866,10 @@ impl App {
         let weak = Rc::downgrade(self);
         w.window.connect_close_request(move |_| {
             if let Some(a) = weak.upgrade() {
-                a.hangup();
+                let ids: Vec<CallId> = a.model.borrow().calls.iter().map(|c| c.id).collect();
+                for id in ids {
+                    a.send(Command::Hangup(id));
+                }
             }
             glib::Propagation::Proceed
         });
@@ -645,6 +886,16 @@ fn load_css() {
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
     }
+}
+
+fn number_entry() -> gtk::Entry {
+    let entry = gtk::Entry::builder()
+        .placeholder_text("Número ou ramal")
+        .input_purpose(gtk::InputPurpose::Phone)
+        .activates_default(true)
+        .build();
+    gtk::prelude::EditableExt::set_alignment(&entry, 0.5);
+    entry
 }
 
 fn new_keypad_grid() -> gtk::Grid {
@@ -728,6 +979,18 @@ fn build_widgets(application: &adw::Application) -> Widgets {
         .build();
     keypad_button.add_css_class("circular");
     keypad_button.add_css_class("keypad-button");
+    let round = |icon: &str, tip: &str| {
+        let b = gtk::Button::builder()
+            .icon_name(icon)
+            .tooltip_text(tip)
+            .build();
+        b.add_css_class("circular");
+        b.add_css_class("keypad-button");
+        b
+    };
+    let hold_button = round("media-playback-pause-symbolic", "Colocar em espera");
+    let add_button = round("list-add-symbolic", "Nova chamada");
+    let transfer_button = round("go-next-symbolic", "Transferir");
     let hangup_button = gtk::Button::builder()
         .icon_name("call-stop-symbolic")
         .tooltip_text("Desligar")
@@ -738,12 +1001,50 @@ fn build_widgets(application: &adw::Application) -> Widgets {
     hangup_button.add_css_class("keypad-button");
 
     let in_call_controls = gtk::Box::builder()
-        .spacing(18)
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(14)
         .halign(gtk::Align::Center)
         .build();
-    in_call_controls.append(&mute_button);
-    in_call_controls.append(&hangup_button);
-    in_call_controls.append(&keypad_button);
+    let row1 = gtk::Box::builder().spacing(14).build();
+    row1.append(&mute_button);
+    row1.append(&hold_button);
+    row1.append(&keypad_button);
+    let row2 = gtk::Box::builder()
+        .spacing(14)
+        .halign(gtk::Align::Center)
+        .build();
+    row2.append(&add_button);
+    row2.append(&hangup_button);
+    row2.append(&transfer_button);
+    in_call_controls.append(&row1);
+    in_call_controls.append(&row2);
+
+    // Chamada tocando durante a conversa.
+    let waiting_label = gtk::Label::builder().hexpand(true).xalign(0.0).build();
+    let waiting_answer = gtk::Button::builder()
+        .icon_name("call-start-symbolic")
+        .tooltip_text("Atender (a atual fica em espera)")
+        .action_name("app.answer")
+        .build();
+    waiting_answer.add_css_class("answer-button");
+    waiting_answer.add_css_class("circular");
+    let waiting_decline = gtk::Button::builder()
+        .icon_name("call-stop-symbolic")
+        .tooltip_text("Recusar")
+        .action_name("app.decline")
+        .build();
+    waiting_decline.add_css_class("hangup-button");
+    waiting_decline.add_css_class("circular");
+    let waiting_box = gtk::Box::builder().spacing(8).visible(false).build();
+    waiting_box.add_css_class("card");
+    waiting_box.append(&waiting_label);
+    waiting_box.append(&waiting_decline);
+    waiting_box.append(&waiting_answer);
+    let held_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(4)
+        .visible(false)
+        .build();
 
     let answer_button = gtk::Button::builder()
         .icon_name("call-start-symbolic")
@@ -785,6 +1086,8 @@ fn build_widgets(application: &adw::Application) -> Widgets {
     call_page.append(&incoming_controls);
     call_page.append(&in_call_controls);
     call_page.append(&call_keypad);
+    call_page.append(&waiting_box);
+    call_page.append(&held_box);
     call_page.append(&reg_label_call);
 
     let stack = gtk::Stack::builder()
@@ -813,7 +1116,7 @@ fn build_widgets(application: &adw::Application) -> Widgets {
         .application(application)
         .title("Super AloLinux")
         .default_width(400)
-        .default_height(700)
+        .default_height(780)
         .content(&toasts)
         .build();
 
@@ -832,6 +1135,12 @@ fn build_widgets(application: &adw::Application) -> Widgets {
         incoming_controls,
         mute_button,
         keypad_button,
+        hold_button,
+        add_button,
+        transfer_button,
+        waiting_box,
+        waiting_label,
+        held_box,
         keypad: call_keypad,
         dial_keypad,
     }

@@ -100,8 +100,8 @@ Dividida em fatias, cada uma testada e commitada.
 - [x] CLI com várias chamadas: `ligar` com chamada ativa põe a atual em espera; `atender` uma segunda chamada põe a atual em espera; `trocar`, `espera`, `retomar`, `transferir`, `transferir-com`, `chamadas`
 - [x] E2E com 3 ramais (`hold_and_resume`, `blind_transfer`, `attended_transfer`; o ramal de teste 1003 foi adicionado). A assistida confere no Asterisk que 1002 e 1003 ficaram ligados e o 1001 saiu
 
-**5B — Modelo com várias chamadas** (pendente): hoje o `CallModel` (e a janela) guardam uma única chamada; segunda chamada/chamada em espera só existem na CLI
-**5C — Interface** (pendente): botão de espera, segunda chamada e troca, diálogo de transferência (cega/assistida)
+**5B — Modelo com várias chamadas** (feito): `CallModel` guarda a lista de chamadas (`current()`, `waiting()`, `held()`, `can_add_call()`), acompanha espera local/remota pelos eventos de mídia; 36 testes no core
+**5C — Interface** (feito, testado em X virtual): botões de espera, nova chamada e transferir; aviso de chamada em espera (atender coloca a atual em espera); lista de chamadas em espera com retomar/desligar; diálogo de transferência cega ou assistida (para a chamada em espera). `scripts/ui-smoke.sh` cobre os cenários E (espera/troca) e G (consulta + transferência assistida, conferida no Asterisk). Ainda não verificado no desktop real (Wayland) nem com áudio
 **5D — Histórico e favoritos** (pendente)
 **5E — BLF (presença de ramais) e MWI (caixa postal)** (pendente; o Asterisk de teste precisa de `hint` e caixa de voz)
 **5F — Validação final contra um FreePBX real em VM KVM** (pendente)

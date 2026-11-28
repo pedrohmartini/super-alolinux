@@ -2,7 +2,7 @@
 //! passado de fora), para ser testado sem janela, sem rede e sem PJSIP.
 
 use crate::backend::BackendEvent;
-use pjsua::{CallId, CallState, Event};
+use pjsua::{CallId, CallState, Event, MediaStatus};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +35,10 @@ pub struct CallInfo {
     pub state: CallState,
     /// Quando a conversa começou (estado `Confirmed`).
     pub connected_at: Option<Instant>,
+    /// Nós colocamos a chamada em espera.
+    pub on_hold: bool,
+    /// O outro lado nos colocou em espera.
+    pub remote_hold: bool,
 }
 
 impl CallInfo {
@@ -59,7 +63,8 @@ pub enum Notice {
         call_id: CallId,
         from: String,
     },
-    /// Chegou uma chamada com outra em andamento: o chamador deve recebê-la como ocupado.
+    /// Chegou uma chamada com outra em andamento (chamada em espera): o usuário escolhe
+    /// atender (a atual vai para espera) ou recusar.
     IncomingWhileBusy {
         call_id: CallId,
         from: String,
@@ -82,9 +87,13 @@ pub enum Notice {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallModel {
     pub registration: Registration,
-    pub call: Option<CallInfo>,
+    /// Todas as chamadas vivas, da mais antiga para a mais nova.
+    pub calls: Vec<CallInfo>,
     pub muted: bool,
 }
+
+/// Limite de chamadas simultâneas na interface (o PJSIP está configurado para 8).
+pub const MAX_CALLS: usize = 4;
 
 impl Default for CallModel {
     fn default() -> Self {
@@ -120,14 +129,63 @@ impl CallModel {
     pub fn new() -> Self {
         CallModel {
             registration: Registration::Connecting,
-            call: None,
+            calls: Vec::new(),
             muted: false,
         }
     }
 
-    /// O usuário pode discar agora?
+    /// O usuário pode discar agora (sem nenhuma chamada)?
     pub fn can_dial(&self) -> bool {
-        self.registration == Registration::Registered && self.call.is_none()
+        self.registration == Registration::Registered && self.calls.is_empty()
+    }
+
+    /// Dá para iniciar uma segunda chamada (consulta/transferência assistida)?
+    pub fn can_add_call(&self) -> bool {
+        self.registration == Registration::Registered
+            && self.calls.len() < MAX_CALLS
+            && self.current().is_some_and(CallInfo::is_connected)
+    }
+
+    /// A chamada em foco na tela: a primeira que não está em espera nem tocando como
+    /// "chamada em espera"; se só houver chamadas tocando, a primeira delas.
+    pub fn current(&self) -> Option<&CallInfo> {
+        self.calls
+            .iter()
+            .find(|c| !c.on_hold && !c.is_ringing_incoming())
+            .or_else(|| self.calls.iter().find(|c| c.is_ringing_incoming()))
+    }
+
+    /// Chamada recebida tocando enquanto outra está em foco.
+    pub fn waiting(&self) -> Option<&CallInfo> {
+        let cur = self.current()?.id;
+        self.calls
+            .iter()
+            .find(|c| c.id != cur && c.is_ringing_incoming())
+    }
+
+    /// Chamadas que colocamos em espera.
+    pub fn held(&self) -> impl Iterator<Item = &CallInfo> {
+        self.calls.iter().filter(|c| c.on_hold)
+    }
+
+    pub fn call(&self, id: CallId) -> Option<&CallInfo> {
+        self.calls.iter().find(|c| c.id == id)
+    }
+
+    fn call_mut(&mut self, id: CallId) -> Option<&mut CallInfo> {
+        self.calls.iter_mut().find(|c| c.id == id)
+    }
+
+    fn new_call(id: CallId, direction: Direction, peer: String, state: CallState) -> CallInfo {
+        CallInfo {
+            id,
+            direction,
+            peer,
+            state,
+            connected_at: None,
+            on_hold: false,
+            remote_hold: false,
+        }
     }
 
     pub fn set_muted(&mut self, muted: bool) {
@@ -143,19 +201,15 @@ impl CallModel {
                 self.registration = Registration::StartFailed(msg.clone());
             }
             BackendEvent::Error(msg) => notices.push(Notice::Error(msg.clone())),
-            BackendEvent::CallPlaced { call_id, target } => match &mut self.call {
+            BackendEvent::CallPlaced { call_id, target } => match self.call_mut(*call_id) {
                 // O evento Calling do PJSIP pode chegar antes: só completa o nome.
-                Some(c) if c.id == *call_id => c.peer = display_peer(target),
-                None => {
-                    self.call = Some(CallInfo {
-                        id: *call_id,
-                        direction: Direction::Outgoing,
-                        peer: display_peer(target),
-                        state: CallState::Calling,
-                        connected_at: None,
-                    })
-                }
-                Some(_) => {}
+                Some(c) => c.peer = display_peer(target),
+                None => self.calls.push(Self::new_call(
+                    *call_id,
+                    Direction::Outgoing,
+                    display_peer(target),
+                    CallState::Calling,
+                )),
             },
             BackendEvent::Sip(sip) => self.apply_sip(sip, now, &mut notices),
         }
@@ -181,24 +235,26 @@ impl CallModel {
             }
             Event::IncomingCall { call_id, from, .. } => {
                 let peer = display_peer(from);
-                if self.call.is_some() {
-                    notices.push(Notice::IncomingWhileBusy {
-                        call_id: *call_id,
-                        from: peer,
-                    });
-                } else {
-                    self.call = Some(CallInfo {
-                        id: *call_id,
-                        direction: Direction::Incoming,
-                        peer: peer.clone(),
-                        state: CallState::Incoming,
-                        connected_at: None,
-                    });
-                    notices.push(Notice::IncomingCall {
-                        call_id: *call_id,
-                        from: peer,
-                    });
+                let busy = !self.calls.is_empty();
+                if self.call(*call_id).is_none() {
+                    self.calls.push(Self::new_call(
+                        *call_id,
+                        Direction::Incoming,
+                        peer.clone(),
+                        CallState::Incoming,
+                    ));
                 }
+                notices.push(if busy {
+                    Notice::IncomingWhileBusy {
+                        call_id: *call_id,
+                        from: peer,
+                    }
+                } else {
+                    Notice::IncomingCall {
+                        call_id: *call_id,
+                        from: peer,
+                    }
+                });
             }
             Event::CallState {
                 call_id,
@@ -206,8 +262,8 @@ impl CallModel {
                 status_code,
                 reason,
             } => {
-                match &mut self.call {
-                    Some(c) if c.id == *call_id => {
+                match self.call_mut(*call_id) {
+                    Some(c) => {
                         c.state = *state;
                         if *state == CallState::Confirmed && c.connected_at.is_none() {
                             c.connected_at = Some(now);
@@ -215,19 +271,19 @@ impl CallModel {
                     }
                     // Estado de discagem que chegou antes do `CallPlaced`.
                     None if *state == CallState::Calling => {
-                        self.call = Some(CallInfo {
-                            id: *call_id,
-                            direction: Direction::Outgoing,
-                            peer: String::new(),
-                            state: *state,
-                            connected_at: None,
-                        });
+                        self.calls.push(Self::new_call(
+                            *call_id,
+                            Direction::Outgoing,
+                            String::new(),
+                            *state,
+                        ));
                         return;
                     }
-                    _ => return, // chamada desconhecida ou já encerrada
+                    None => return, // chamada desconhecida ou já encerrada
                 }
                 if *state == CallState::Disconnected {
-                    if let Some(c) = self.call.take() {
+                    if let Some(i) = self.calls.iter().position(|c| c.id == *call_id) {
+                        let c = self.calls.remove(i);
                         let reason = if reason.is_empty() {
                             status_text(*status_code)
                         } else {
@@ -241,7 +297,22 @@ impl CallModel {
                             reason,
                         });
                     }
-                    self.muted = false;
+                    if self.calls.is_empty() {
+                        self.muted = false;
+                    }
+                }
+            }
+            Event::MediaState { call_id, status } => {
+                if let Some(c) = self.call_mut(*call_id) {
+                    match status {
+                        MediaStatus::LocalHold => c.on_hold = true,
+                        MediaStatus::RemoteHold => c.remote_hold = true,
+                        MediaStatus::Active => {
+                            c.on_hold = false;
+                            c.remote_hold = false;
+                        }
+                        MediaStatus::None | MediaStatus::Error => {}
+                    }
                 }
             }
             Event::TransferStatus {
@@ -258,7 +329,7 @@ impl CallModel {
                     )));
                 }
             }
-            Event::MediaState { .. } | Event::TransferStatus { .. } | Event::Dtmf { .. } => {}
+            Event::TransferStatus { .. } | Event::Dtmf { .. } => {}
         }
     }
 }
@@ -301,6 +372,11 @@ pub fn registration_text(r: &Registration, username: &str) -> String {
 /// Texto de status da chamada (ex.: `Em chamada • 01:05`).
 pub fn call_state_text(c: &CallInfo, now: Instant) -> String {
     match (c.direction, c.state) {
+        (_, CallState::Confirmed) if c.on_hold => "Em espera".into(),
+        (_, CallState::Confirmed) if c.remote_hold => format!(
+            "Em espera pelo outro lado • {}",
+            format_duration(c.elapsed(now).unwrap_or_default())
+        ),
         (_, CallState::Confirmed) => format!(
             "Em chamada • {}",
             format_duration(c.elapsed(now).unwrap_or_default())
@@ -419,19 +495,19 @@ mod tests {
             },
             t0,
         );
-        assert_eq!(call_state_text(m.call.as_ref().unwrap(), t0), "Chamando…");
+        assert_eq!(call_state_text(m.current().unwrap(), t0), "Chamando…");
         m.apply(&state(1, CallState::Early, 180, "Ringing"), t0);
-        assert_eq!(call_state_text(m.call.as_ref().unwrap(), t0), "Tocando…");
+        assert_eq!(call_state_text(m.current().unwrap(), t0), "Tocando…");
         m.apply(&state(1, CallState::Confirmed, 200, "OK"), t0);
         assert_eq!(
-            call_state_text(m.call.as_ref().unwrap(), t0 + Duration::from_secs(65)),
+            call_state_text(m.current().unwrap(), t0 + Duration::from_secs(65)),
             "Em chamada • 01:05"
         );
 
         let mut m = CallModel::new();
         m.apply(&incoming(2, "<sip:1005@pbx>"), t0);
         assert_eq!(
-            call_state_text(m.call.as_ref().unwrap(), t0),
+            call_state_text(m.current().unwrap(), t0),
             "Chamada recebida"
         );
     }
@@ -517,7 +593,7 @@ mod tests {
             },
             t0,
         );
-        let c = m.call.clone().unwrap();
+        let c = m.current().cloned().unwrap();
         assert_eq!(
             (c.direction, c.peer.as_str(), c.state),
             (Direction::Outgoing, "1002", CallState::Calling)
@@ -525,12 +601,12 @@ mod tests {
         assert!(!m.can_dial());
 
         m.apply(&state(3, CallState::Early, 180, "Ringing"), t0);
-        assert_eq!(m.call.as_ref().unwrap().state, CallState::Early);
-        assert!(!m.call.as_ref().unwrap().is_ringing_incoming());
+        assert_eq!(m.current().unwrap().state, CallState::Early);
+        assert!(!m.current().unwrap().is_ringing_incoming());
 
         let t1 = t0 + Duration::from_secs(2);
         m.apply(&state(3, CallState::Confirmed, 200, "OK"), t1);
-        let c = m.call.as_ref().unwrap();
+        let c = m.current().unwrap();
         assert!(c.is_connected());
         assert_eq!(
             c.elapsed(t1 + Duration::from_secs(65)),
@@ -541,7 +617,7 @@ mod tests {
             &state(3, CallState::Disconnected, 200, "Normal call clearing"),
             t1 + Duration::from_secs(10),
         );
-        assert!(m.call.is_none());
+        assert!(m.calls.is_empty());
         assert!(m.can_dial());
         assert_eq!(
             n,
@@ -562,7 +638,7 @@ mod tests {
         let mut m = CallModel::new();
         m.apply(&reg(true), t0);
         m.apply(&state(7, CallState::Calling, 0, ""), t0);
-        assert_eq!(m.call.as_ref().unwrap().peer, "");
+        assert_eq!(m.current().unwrap().peer, "");
         m.apply(
             &BackendEvent::CallPlaced {
                 call_id: 7,
@@ -570,7 +646,7 @@ mod tests {
             },
             t0,
         );
-        let c = m.call.as_ref().unwrap();
+        let c = m.current().unwrap();
         assert_eq!(
             (c.id, c.peer.as_str(), c.direction),
             (7, "1002", Direction::Outgoing)
@@ -590,10 +666,10 @@ mod tests {
                 from: "Ana".into()
             }]
         );
-        assert!(m.call.as_ref().unwrap().is_ringing_incoming());
+        assert!(m.current().unwrap().is_ringing_incoming());
 
         m.apply(&state(1, CallState::Confirmed, 200, "OK"), t0);
-        assert!(!m.call.as_ref().unwrap().is_ringing_incoming());
+        assert!(!m.current().unwrap().is_ringing_incoming());
         let n = m.apply(
             &state(1, CallState::Disconnected, 200, ""),
             t0 + Duration::from_secs(3),
@@ -631,11 +707,16 @@ mod tests {
         );
     }
 
+    fn media(call_id: CallId, status: MediaStatus) -> BackendEvent {
+        sip(Event::MediaState { call_id, status })
+    }
+
     #[test]
-    fn second_incoming_call_while_busy_is_flagged_not_replaced() {
+    fn second_incoming_call_is_waiting_and_does_not_replace_current() {
         let t0 = Instant::now();
         let mut m = CallModel::new();
         m.apply(&incoming(1, "<sip:1001@pbx>"), t0);
+        m.apply(&state(1, CallState::Confirmed, 200, "OK"), t0);
         let n = m.apply(&incoming(2, "<sip:1002@pbx>"), t0);
         assert_eq!(
             n,
@@ -644,12 +725,69 @@ mod tests {
                 from: "1002".into()
             }]
         );
-        assert_eq!(m.call.as_ref().unwrap().id, 1);
-        // O fim da chamada recusada (id 2) não encerra a chamada atual.
-        assert!(m
-            .apply(&state(2, CallState::Disconnected, 486, "Busy Here"), t0)
-            .is_empty());
-        assert_eq!(m.call.as_ref().unwrap().id, 1);
+        assert_eq!(m.current().unwrap().id, 1);
+        assert_eq!(m.waiting().unwrap().id, 2);
+        // Recusada: some da lista e a atual continua.
+        let n = m.apply(&state(2, CallState::Disconnected, 486, "Busy Here"), t0);
+        assert_eq!(n.len(), 1);
+        assert!(m.waiting().is_none());
+        assert_eq!(m.current().unwrap().id, 1);
+    }
+
+    #[test]
+    fn hold_swap_and_second_call_flow() {
+        let t0 = Instant::now();
+        let mut m = CallModel::new();
+        m.apply(&reg(true), t0);
+        m.apply(&incoming(1, "<sip:1002@pbx>"), t0);
+        m.apply(&state(1, CallState::Confirmed, 200, "OK"), t0);
+        assert!(m.can_add_call());
+        assert!(!m.can_dial());
+
+        // Em espera: a chamada 1 sai de foco e uma nova pode ser discada.
+        m.apply(&media(1, MediaStatus::LocalHold), t0);
+        assert!(m.current().is_none());
+        assert_eq!(m.held().count(), 1);
+        assert!(!m.can_add_call());
+        m.apply(
+            &BackendEvent::CallPlaced {
+                call_id: 2,
+                target: "1003".into(),
+            },
+            t0,
+        );
+        m.apply(&state(2, CallState::Confirmed, 200, "OK"), t0);
+        assert_eq!(m.current().unwrap().id, 2);
+        assert_eq!(m.held().map(|c| c.id).collect::<Vec<_>>(), vec![1]);
+        assert_eq!(call_state_text(m.call(1).unwrap(), t0), "Em espera");
+
+        // Troca: 2 para espera, 1 volta.
+        m.apply(&media(2, MediaStatus::LocalHold), t0);
+        m.apply(&media(1, MediaStatus::Active), t0);
+        assert_eq!(m.current().unwrap().id, 1);
+        assert_eq!(m.held().map(|c| c.id).collect::<Vec<_>>(), vec![2]);
+
+        // Encerrar a ativa deixa só a que está em espera (sem foco), e o mudo persiste.
+        m.set_muted(true);
+        m.apply(&state(1, CallState::Disconnected, 200, "OK"), t0);
+        assert!(m.current().is_none());
+        assert!(m.muted);
+        m.apply(&state(2, CallState::Disconnected, 200, "OK"), t0);
+        assert!(!m.muted);
+        assert!(m.can_dial());
+    }
+
+    #[test]
+    fn remote_hold_is_shown_and_cleared() {
+        let t0 = Instant::now();
+        let mut m = CallModel::new();
+        m.apply(&incoming(1, "<sip:1002@pbx>"), t0);
+        m.apply(&state(1, CallState::Confirmed, 200, "OK"), t0);
+        m.apply(&media(1, MediaStatus::RemoteHold), t0);
+        assert!(call_state_text(m.current().unwrap(), t0).starts_with("Em espera pelo outro lado"));
+        assert_eq!(m.held().count(), 0); // continua em foco: nós não seguramos
+        m.apply(&media(1, MediaStatus::Active), t0);
+        assert!(call_state_text(m.current().unwrap(), t0).starts_with("Em chamada"));
     }
 
     #[test]
@@ -721,7 +859,7 @@ mod tests {
         assert!(m
             .apply(&state(99, CallState::Confirmed, 200, "OK"), t0)
             .is_empty());
-        assert!(m.call.is_none());
+        assert!(m.calls.is_empty());
         assert!(m
             .apply(&state(99, CallState::Disconnected, 200, "OK"), t0)
             .is_empty());
