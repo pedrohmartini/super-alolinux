@@ -9,7 +9,10 @@ mod event;
 mod pjstr;
 
 pub use error::{Error, Result};
-pub use event::{AccountId, CallId, CallState, Event, MediaStatus};
+pub use event::{
+    parse_message_summary, AccountId, BuddyId, BuddyState, CallId, CallState, Event, MediaStatus,
+    MwiSummary,
+};
 
 use error::check;
 use pjstr::{from_pj, to_pj};
@@ -286,6 +289,7 @@ impl Endpoint {
             acc.reg_uri = to_pj(&reg);
             acc.reg_timeout = cfg.reg_timeout_secs;
             acc.ka_interval = cfg.keepalive_secs;
+            acc.mwi_enabled = 1;
             acc.cred_count = 1;
             let cred = &mut acc.cred_info[0];
             cred.realm = to_pj("*");
@@ -304,6 +308,37 @@ impl Endpoint {
         register_current_thread();
         // SAFETY: chamada simples com id.
         check(unsafe { sys::pjsua_acc_del(acc_id) }, "remover conta")
+    }
+
+    /// Passa a monitorar um ramal (BLF): assina `presence` e `dialog`. Os resultados chegam
+    /// como `Event::Buddy`. `uri` é a URI SIP completa do ramal.
+    pub fn watch(&self, acc_id: AccountId, uri: &str) -> Result<BuddyId> {
+        register_current_thread();
+        let c = CString::new(uri).map_err(|_| Error::msg("monitorar", "URI contém NUL"))?;
+        // SAFETY: `uri` vive durante a chamada e o pjsua copia a config.
+        unsafe {
+            check(sys::pjsua_verify_sip_url(c.as_ptr()), "URI SIP inválida")?;
+            let mut cfg: sys::pjsua_buddy_config = std::mem::zeroed();
+            sys::pjsua_buddy_config_default(&mut cfg);
+            cfg.uri = to_pj(uri);
+            cfg.acc_id = acc_id;
+            // O pjsua só admite uma assinatura por contato: usa `dialog` (dialog-info), que
+            // distingue livre/tocando/em chamada, ao contrário de `presence`.
+            cfg.subscribe = 0;
+            cfg.subscribe_dlg_event = 1;
+            let mut id: sys::pjsua_buddy_id = -1;
+            check(sys::pjsua_buddy_add(&cfg, &mut id), "monitorar ramal")?;
+            Ok(id)
+        }
+    }
+
+    pub fn unwatch(&self, buddy_id: BuddyId) -> Result<()> {
+        register_current_thread();
+        // SAFETY: chamada simples com id.
+        check(
+            unsafe { sys::pjsua_buddy_del(buddy_id) },
+            "parar de monitorar",
+        )
     }
 
     pub fn make_call(&self, acc_id: AccountId, uri: &str) -> Result<CallId> {
@@ -615,6 +650,8 @@ unsafe fn init_inner(cfg: &EndpointConfig) -> Result<()> {
     ua.cb.on_call_media_state = Some(on_call_media_state);
     ua.cb.on_call_transfer_status = Some(on_call_transfer_status);
     ua.cb.on_dtmf_digit2 = Some(on_dtmf_digit2);
+    ua.cb.on_buddy_dlg_event_state = Some(on_buddy_dlg_event_state);
+    ua.cb.on_mwi_info = Some(on_mwi_info);
 
     let mut log: sys::pjsua_logging_config = std::mem::zeroed();
     sys::pjsua_logging_config_default(&mut log);
@@ -747,9 +784,73 @@ unsafe extern "C" fn on_dtmf_digit2(
     }
 }
 
+/// Estado do diálogo (dialog-info, RFC 4235) → estado do ramal.
+fn dialog_to_state(dialog_state: &str, direction: &str) -> BuddyState {
+    match dialog_state.to_ascii_lowercase().as_str() {
+        "confirmed" => BuddyState::Busy,
+        // Chamada entrando no ramal = tocando; ele chamando alguém = ocupado.
+        "trying" | "proceeding" | "early" => {
+            if direction.eq_ignore_ascii_case("initiator") {
+                BuddyState::Busy
+            } else {
+                BuddyState::Ringing
+            }
+        }
+        // vazio (sem diálogo) ou terminado
+        _ => BuddyState::Idle,
+    }
+}
+
+unsafe extern "C" fn on_buddy_dlg_event_state(buddy_id: sys::pjsua_buddy_id) {
+    let mut info: sys::pjsua_buddy_dlg_event_info = std::mem::zeroed();
+    if sys::pjsua_buddy_get_dlg_event_info(buddy_id, &mut info) != 0 {
+        return;
+    }
+    if info.sub_state != sys::pjsip_evsub_state_PJSIP_EVSUB_STATE_ACTIVE {
+        return;
+    }
+    let st = dialog_to_state(
+        &from_pj(&info.dialog_state),
+        &from_pj(&info.dialog_direction),
+    );
+    emit(Event::Buddy {
+        buddy_id,
+        uri: from_pj(&info.uri),
+        state: st,
+    });
+}
+
+unsafe extern "C" fn on_mwi_info(acc_id: sys::pjsua_acc_id, info: *mut sys::pjsua_mwi_info) {
+    if info.is_null() || (*info).rdata.is_null() {
+        return;
+    }
+    let msg = (*(*info).rdata).msg_info.msg;
+    if msg.is_null() || (*msg).body.is_null() {
+        return;
+    }
+    let body = &*(*msg).body;
+    if body.data.is_null() || body.len == 0 {
+        return;
+    }
+    let bytes = std::slice::from_raw_parts(body.data as *const u8, body.len as usize);
+    emit(Event::Mwi {
+        acc_id,
+        summary: parse_message_summary(&String::from_utf8_lossy(bytes)),
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dialog_states() {
+        assert_eq!(dialog_to_state("", ""), BuddyState::Idle);
+        assert_eq!(dialog_to_state("terminated", ""), BuddyState::Idle);
+        assert_eq!(dialog_to_state("confirmed", "recipient"), BuddyState::Busy);
+        assert_eq!(dialog_to_state("early", "recipient"), BuddyState::Ringing);
+        assert_eq!(dialog_to_state("early", "initiator"), BuddyState::Busy);
+    }
 
     fn dev(id: i32, name: &str, inputs: u32, outputs: u32) -> AudioDevice {
         AudioDevice {

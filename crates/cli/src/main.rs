@@ -44,6 +44,9 @@ struct RunArgs {
     /// Com --call: desliga depois de N segundos de conversa
     #[arg(long, value_name = "SEGUNDOS", default_value_t = 5)]
     duration: u64,
+    /// Monitora o estado (BLF) deste ramal; pode repetir a opção
+    #[arg(long, value_name = "RAMAL")]
+    watch: Vec<String>,
     /// Encerra o programa quando a chamada terminar
     #[arg(long)]
     exit_after_call: bool,
@@ -146,6 +149,7 @@ comandos:
   atender             atende a chamada recebida                      [answer]
   recusar             recusa a chamada recebida                      [reject]
   desligar            encerra a chamada atual                        [hangup]
+  monitorar <ramal>   mostra o estado (livre/tocando/em chamada) do ramal  [watch]
   espera / retomar    coloca a chamada atual em espera / a retoma    [hold/resume]
   trocar              alterna entre a chamada atual e a em espera    [swap]
   transferir <dest>   transferência cega da chamada atual            [xfer]
@@ -282,6 +286,7 @@ struct State {
     confirmed_once: bool,
     muted: bool,
     call_placed: bool,
+    watch_started: bool,
 }
 
 fn print_stats(session: &Session, call: CallId) {
@@ -318,6 +323,15 @@ fn handle_event(
             if registered {
                 st.ever_registered = true;
                 println!("[registro] registrado ({code} {reason})");
+                if !st.watch_started {
+                    st.watch_started = true;
+                    for n in &args.watch {
+                        match session.watch(n) {
+                            Ok(_) => println!("[blf] monitorando {n}"),
+                            Err(e) => eprintln!("erro: {e}"),
+                        }
+                    }
+                }
                 if let (Some(target), false) = (&args.call, st.call_placed) {
                     st.call_placed = true;
                     match session.call(target) {
@@ -430,6 +444,25 @@ fn handle_event(
             }
         }
         Event::Dtmf { call_id, digit } => println!("[chamada {call_id}] DTMF recebido: {digit}"),
+        Event::Buddy { uri, state, .. } => {
+            let text = match state {
+                alolinux_core::BuddyState::Unknown => "desconhecido",
+                alolinux_core::BuddyState::Idle => "livre",
+                alolinux_core::BuddyState::Ringing => "tocando",
+                alolinux_core::BuddyState::Busy => "em chamada",
+            };
+            println!("[blf] {}: {text}", alolinux_core::peer_number(&uri));
+        }
+        Event::Mwi { summary, .. } => println!(
+            "[caixa postal] {} nova(s), {} antiga(s){}",
+            summary.new,
+            summary.old,
+            if summary.waiting {
+                " (há recados)"
+            } else {
+                ""
+            }
+        ),
     }
     None
 }
@@ -497,6 +530,16 @@ fn handle_line(session: &Session, st: &mut State, line: &str) -> bool {
             }
             None => println!("nenhuma chamada recebida aguardando"),
         },
+        "monitorar" | "watch" => {
+            if rest.is_empty() {
+                println!("uso: monitorar <ramal>");
+            } else {
+                match session.watch(rest) {
+                    Ok(_) => println!("[blf] monitorando {rest}"),
+                    Err(e) => eprintln!("erro: {e}"),
+                }
+            }
+        }
         "espera" | "hold" => {
             if let Some(id) = need_call(st) {
                 report(session.hold(id));

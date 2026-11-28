@@ -188,6 +188,16 @@ impl Session {
         Ok(self.endpoint.transfer_attended(call_id, consult_call_id)?)
     }
 
+    /// Monitora o estado de um ramal (BLF). Devolve o id para `unwatch`.
+    pub fn watch(&self, target: &str) -> Result<pjsua::BuddyId, SessionError> {
+        let uri = self.config.dial_uri(target)?;
+        Ok(self.endpoint.watch(self.acc_id, &uri)?)
+    }
+
+    pub fn unwatch(&self, buddy_id: pjsua::BuddyId) -> Result<(), SessionError> {
+        Ok(self.endpoint.unwatch(buddy_id)?)
+    }
+
     pub fn send_dtmf(&self, call_id: CallId, digits: &str) -> Result<(), SessionError> {
         Ok(self.endpoint.send_dtmf(call_id, digits)?)
     }

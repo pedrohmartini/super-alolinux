@@ -10,6 +10,12 @@ GUI=$PWD/target/debug/super-alolinux
 CLI=$PWD/target/debug/alolinux
 OUT=${1:-$(mktemp -d)}
 TMP=$(mktemp -d)
+# Recados antigos mostrariam o botão "Caixa postal" e deslocariam o layout (cliques por
+# coordenada). Remover os arquivos não zera a contagem em memória: reinicia o Asterisk.
+docker exec alolinux-asterisk sh -c "rm -f /var/spool/asterisk/voicemail/default/1001/INBOX/*" >/dev/null 2>&1 || true
+docker restart -t 2 alolinux-asterisk >/dev/null 2>&1 || true
+until docker exec alolinux-asterisk asterisk -rx "core waitfullybooted" >/dev/null 2>&1; do sleep 1; done
+sleep 2
 DISP=:97
 export ALOLINUX_DATA_DIR=$TMP/data   # o histórico de teste não toca no seu
 export DISPLAY=$DISP
@@ -157,6 +163,8 @@ click 200 745; sleep 1; shot 18-recents
 click 312 136; sleep 1; shot 19-after-star
 click 302 745; sleep 1; shot 20-favorites
 check "favorito gravado" test -s "$TMP/favorites.toml"
+sleep 2
+check "BLF: o favorito virou assinatura 'dialog' no Asterisk" bash -c "docker exec alolinux-asterisk asterisk -rx 'pjsip show subscriptions inbound' | grep -q '/dialog'"
 click 372 28; sleep 2
 
 echo "== F) primeira execução: configurar pela tela, salvar e registrar (ramal 1002)"

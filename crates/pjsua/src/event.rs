@@ -3,6 +3,7 @@ use std::fmt;
 
 pub type AccountId = i32;
 pub type CallId = i32;
+pub type BuddyId = i32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallState {
@@ -67,6 +68,50 @@ impl MediaStatus {
     }
 }
 
+/// Estado de um ramal monitorado (BLF).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuddyState {
+    /// Sem informação (assinatura pendente ou recusada pelo servidor).
+    Unknown,
+    Idle,
+    /// Tocando (chamada entrando nele).
+    Ringing,
+    /// Em chamada.
+    Busy,
+}
+
+/// Mensagens em espera (caixa postal), vindas de um NOTIFY `message-summary`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MwiSummary {
+    pub waiting: bool,
+    pub new: u32,
+    pub old: u32,
+}
+
+/// Interpreta o corpo `application/simple-message-summary` (RFC 3842).
+pub fn parse_message_summary(body: &str) -> MwiSummary {
+    let mut out = MwiSummary::default();
+    for line in body.lines() {
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
+        let v = v.trim();
+        match k.trim().to_ascii_lowercase().as_str() {
+            "messages-waiting" => out.waiting = v.eq_ignore_ascii_case("yes"),
+            "voice-message" => {
+                // "novas/antigas (urgentes novas/urgentes antigas)"
+                let head = v.split_whitespace().next().unwrap_or("");
+                if let Some((n, o)) = head.split_once('/') {
+                    out.new = n.parse().unwrap_or(0);
+                    out.old = o.parse().unwrap_or(0);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 /// Eventos emitidos pelos callbacks do PJSIP. Chegam por um canal, nunca com a UI bloqueada.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
@@ -102,11 +147,47 @@ pub enum Event {
         call_id: CallId,
         digit: char,
     },
+    /// Mudança de estado de um ramal monitorado.
+    Buddy {
+        buddy_id: BuddyId,
+        uri: String,
+        state: BuddyState,
+    },
+    /// Caixa postal da conta mudou.
+    Mwi {
+        acc_id: AccountId,
+        summary: MwiSummary,
+    },
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn message_summary() {
+        let m = parse_message_summary(
+            "Messages-Waiting: yes\r\nMessage-Account: sip:*97@x\r\nVoice-Message: 2/5 (0/0)\r\n",
+        );
+        assert_eq!(
+            m,
+            MwiSummary {
+                waiting: true,
+                new: 2,
+                old: 5
+            }
+        );
+        let m = parse_message_summary("Messages-Waiting: no\r\nVoice-Message: 0/3 (0/0)\r\n");
+        assert_eq!(
+            m,
+            MwiSummary {
+                waiting: false,
+                new: 0,
+                old: 3
+            }
+        );
+        assert_eq!(parse_message_summary(""), MwiSummary::default());
+    }
 
     #[test]
     fn state_mapping() {

@@ -539,3 +539,76 @@ fn attended_transfer() {
     );
     me.say("sair");
 }
+
+/// Apaga os recados. Só remover os arquivos não basta: o Asterisk guarda a contagem em memória
+/// e continuaria avisando "1 nova", então reinicia o contêiner (poucos segundos).
+fn clear_voicemail() {
+    let _ = Command::new("docker")
+        .args([
+            "exec",
+            "alolinux-asterisk",
+            "sh",
+            "-c",
+            "rm -f /var/spool/asterisk/voicemail/default/1001/INBOX/*",
+        ])
+        .output();
+    restart_asterisk();
+}
+
+fn restart_asterisk() {
+    let _ = Command::new("docker")
+        .args(["restart", "-t", "2", "alolinux-asterisk"])
+        .output();
+    let _ = Command::new("docker")
+        .args([
+            "exec",
+            "alolinux-asterisk",
+            "asterisk",
+            "-rx",
+            "core waitfullybooted",
+        ])
+        .output();
+    std::thread::sleep(Duration::from_secs(2));
+}
+
+#[test]
+#[ignore = "requer o Asterisk de teste (docker compose up)"]
+fn blf_follows_extension_state() {
+    let _g = serial();
+    let mut me = Cli::start("1001", "teste1001", &["--watch", "1002"]);
+    me.wait("registrado", 20);
+    let mut callee = Cli::start("1002", "teste1002", &["--auto-answer", "--exit-after-call"]);
+    callee.wait("registrado", 20);
+    me.wait("[blf] 1002: livre", 15);
+
+    let mut caller = Cli::start(
+        "1003",
+        "teste1003",
+        &["--call", "1002", "--duration", "3", "--exit-after-call"],
+    );
+    me.wait("[blf] 1002: em chamada", 20);
+    me.wait("[blf] 1002: livre", 20);
+    caller.wait("estado: DISCONNECTED", 10);
+}
+
+#[test]
+#[ignore = "requer o Asterisk de teste (docker compose up)"]
+fn voicemail_indicator_arrives() {
+    let _g = serial();
+    clear_voicemail();
+    let mut me = Cli::start("1001", "teste1001", &[]);
+    me.wait("registrado", 20);
+    let mut caller = Cli::start("1003", "teste1003", &[]);
+    caller.wait("registrado", 20);
+    caller.say("ligar 700");
+    caller.wait("estado: CONFIRMED", 20);
+    // O Asterisk toca o aviso ("a pessoa no ramal... não está disponível") e o bipe antes de
+    // gravar; desligar antes disso não deixa recado.
+    std::thread::sleep(Duration::from_secs(14));
+    caller.say("desligar");
+    caller.wait("estado: DISCONNECTED", 10);
+    me.wait("[caixa postal] 1 nova(s)", 20);
+    caller.say("sair");
+    me.say("sair");
+    clear_voicemail();
+}

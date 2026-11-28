@@ -13,5 +13,5 @@ pub use call_model::{
     registration_text, transfer_completed, CallInfo, CallModel, Direction, Notice, Registration,
 };
 pub use config::{Config, ConfigError, EchoCanceller};
-pub use pjsua::{AudioDevice, CallId};
+pub use pjsua::{AudioDevice, BuddyState, CallId, Event, MwiSummary};
 pub use session::{enumerate_audio_devices, Session, SessionError, SessionOptions};

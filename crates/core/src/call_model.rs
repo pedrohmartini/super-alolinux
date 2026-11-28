@@ -2,7 +2,7 @@
 //! passado de fora), para ser testado sem janela, sem rede e sem PJSIP.
 
 use crate::backend::BackendEvent;
-use pjsua::{CallId, CallState, Event, MediaStatus};
+use pjsua::{BuddyState, CallId, CallState, Event, MediaStatus, MwiSummary};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,6 +85,10 @@ pub enum Notice {
     TransferDone {
         call_id: CallId,
     },
+    /// Chegou recado novo na caixa postal.
+    NewVoicemail {
+        new: u32,
+    },
     Error(String),
 }
 
@@ -94,6 +98,10 @@ pub struct CallModel {
     /// Todas as chamadas vivas, da mais antiga para a mais nova.
     pub calls: Vec<CallInfo>,
     pub muted: bool,
+    /// Caixa postal (último NOTIFY de `message-summary`).
+    pub mwi: MwiSummary,
+    /// Estado (BLF) dos ramais monitorados, por número.
+    pub buddies: Vec<(String, BuddyState)>,
 }
 
 /// Limite de chamadas simultâneas na interface (o PJSIP está configurado para 8).
@@ -151,7 +159,17 @@ impl CallModel {
             registration: Registration::Connecting,
             calls: Vec::new(),
             muted: false,
+            mwi: MwiSummary::default(),
+            buddies: Vec::new(),
         }
+    }
+
+    /// Estado BLF do ramal `number`, se estiver sendo monitorado.
+    pub fn buddy_state(&self, number: &str) -> Option<BuddyState> {
+        self.buddies
+            .iter()
+            .find(|(n, _)| n == number)
+            .map(|(_, s)| *s)
     }
 
     /// O usuário pode discar agora (sem nenhuma chamada)?
@@ -350,6 +368,19 @@ impl CallModel {
                         "Transferência recusada ({code} {text})"
                     )));
                 }
+            }
+            Event::Buddy { uri, state, .. } => {
+                let number = peer_number(uri);
+                match self.buddies.iter_mut().find(|(n, _)| *n == number) {
+                    Some(e) => e.1 = *state,
+                    None => self.buddies.push((number, *state)),
+                }
+            }
+            Event::Mwi { summary, .. } => {
+                if summary.new > self.mwi.new {
+                    notices.push(Notice::NewVoicemail { new: summary.new });
+                }
+                self.mwi = *summary;
             }
             Event::TransferStatus { .. } | Event::Dtmf { .. } => {}
         }
@@ -897,5 +928,43 @@ mod tests {
         assert!(m
             .apply(&state(99, CallState::Disconnected, 200, "OK"), t0)
             .is_empty());
+    }
+
+    #[test]
+    fn buddies_and_voicemail() {
+        let mut m = CallModel::new();
+        let now = Instant::now();
+        let buddy = |state| {
+            BackendEvent::Sip(Event::Buddy {
+                buddy_id: 0,
+                uri: "sip:1002@pbx".into(),
+                state,
+            })
+        };
+        assert_eq!(m.buddy_state("1002"), None);
+        m.apply(&buddy(BuddyState::Idle), now);
+        assert_eq!(m.buddy_state("1002"), Some(BuddyState::Idle));
+        m.apply(&buddy(BuddyState::Ringing), now);
+        assert_eq!(m.buddy_state("1002"), Some(BuddyState::Ringing));
+        assert_eq!(m.buddies.len(), 1);
+
+        let mwi = |new, old| {
+            BackendEvent::Sip(Event::Mwi {
+                acc_id: 0,
+                summary: MwiSummary {
+                    waiting: new > 0,
+                    new,
+                    old,
+                },
+            })
+        };
+        assert_eq!(
+            m.apply(&mwi(1, 0), now),
+            vec![Notice::NewVoicemail { new: 1 }]
+        );
+        // sem recado novo a mais: não avisa de novo
+        assert!(m.apply(&mwi(1, 0), now).is_empty());
+        assert!(m.apply(&mwi(0, 1), now).is_empty());
+        assert!(!m.mwi.waiting);
     }
 }

@@ -23,6 +23,8 @@ pub enum Command {
     TransferAttended(CallId, CallId),
     Dtmf(CallId, String),
     SetMuted(bool),
+    /// Passa a monitorar o estado (BLF) destes ramais, no lugar dos que já eram monitorados.
+    Watch(Vec<String>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,6 +87,7 @@ impl Backend {
                 if let Ok(devices) = session.audio_devices() {
                     on_event(BackendEvent::AudioDevices(devices));
                 }
+                let mut watched: Vec<(String, pjsua::BuddyId)> = Vec::new();
                 while let Ok(msg) = rx.recv() {
                     match msg {
                         Msg::Shutdown => break,
@@ -102,6 +105,9 @@ impl Backend {
                                 let _ = session.hangup(id);
                             }
                             on_event(BackendEvent::Sip(ev));
+                        }
+                        Msg::Cmd(Command::Watch(numbers)) => {
+                            sync_watch(&session, &mut watched, numbers, &on_event)
                         }
                         Msg::Cmd(cmd) => run_command(&session, cmd, &on_event),
                     }
@@ -181,10 +187,38 @@ fn run_command(session: &Session, cmd: Command, on_event: &impl Fn(BackendEvent)
                 err("Não foi possível enviar o tom", e);
             }
         }
+        Command::Watch(_) => {} // tratado no laço principal
         Command::SetMuted(m) => {
             if let Err(e) = session.set_muted(m) {
                 err("Não foi possível alterar o microfone", e);
             }
+        }
+    }
+}
+
+/// Ajusta as assinaturas BLF para exatamente `numbers` (só assina/cancela a diferença).
+fn sync_watch(
+    session: &Session,
+    watched: &mut Vec<(String, pjsua::BuddyId)>,
+    numbers: Vec<String>,
+    on_event: &impl Fn(BackendEvent),
+) {
+    watched.retain(|(n, id)| {
+        let keep = numbers.contains(n);
+        if !keep {
+            let _ = session.unwatch(*id);
+        }
+        keep
+    });
+    for n in numbers {
+        if watched.iter().any(|(w, _)| *w == n) {
+            continue;
+        }
+        match session.watch(&n) {
+            Ok(id) => watched.push((n, id)),
+            Err(e) => on_event(BackendEvent::Error(format!(
+                "Não foi possível monitorar {n}: {e}"
+            ))),
         }
     }
 }

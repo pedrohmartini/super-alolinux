@@ -103,7 +103,14 @@ Dividida em fatias, cada uma testada e commitada.
 **5B — Modelo com várias chamadas** (feito): `CallModel` guarda a lista de chamadas (`current()`, `waiting()`, `held()`, `can_add_call()`), acompanha espera local/remota pelos eventos de mídia; 36 testes no core
 **5C — Interface** (feito, testado em X virtual): botões de espera, nova chamada e transferir; aviso de chamada em espera (atender coloca a atual em espera); lista de chamadas em espera com retomar/desligar; diálogo de transferência cega ou assistida (para a chamada em espera). `scripts/ui-smoke.sh` cobre os cenários E (espera/troca) e G (consulta + transferência assistida, conferida no Asterisk). Ainda não verificado no desktop real (Wayland) nem com áudio
 **5D — Histórico e favoritos** (feito, testado em X virtual): módulo `store` no core (TOML atômico 0600; histórico de 200 chamadas em `~/.local/share/super-alolinux/history.toml`, favoritos em `favorites.toml` ao lado do `config.toml`; `ALOLINUX_DATA_DIR` desvia a pasta de dados nos testes). A janela ganhou abas Discar/Recentes/Favoritos: ligar de volta, estrela para favoritar, adicionar favorito à mão, limpar histórico. Resultados: recebida, feita, perdida, recusada, sem resposta. Gravação na thread da interface (arquivos de poucos KB). Smoke cobre o histórico (cenário H)
-**5E — BLF (presença de ramais) e MWI (caixa postal)** (pendente; o Asterisk de teste precisa de `hint` e caixa de voz)
+**5E — BLF (estado dos ramais) e MWI (caixa postal)** ✅
+- BLF: cada favorito vira uma assinatura SIP `dialog` (dialog-info). A lista de Favoritos mostra uma bolinha e o texto "Livre", "Tocando" ou "Em chamada". O app reassina sozinho ao registrar e quando os favoritos mudam. CLI: `--watch <ramal>` e o comando `monitorar`.
+- MWI: o NOTIFY `message-summary` vira o aviso "Novo recado na caixa postal" e um botão "Caixa postal • N novas" na tela de discagem, que liga para `*97`. O botão só aparece quando há recado novo.
+- O Asterisk de teste ganhou `hint` para 1001–1003, caixas postais (`voicemail.conf`, `modules.conf` para carregar o app_voicemail de arquivos), o ramal 700 (deixa recado no 1001) e `*97`.
+- Limitações:
+  - O pjsua só admite uma assinatura por contato, então não dá para assinar `presence` junto: ramal não registrado aparece como "Livre" (sem "Offline").
+  - A faixa de "Tocando" não está no teste automático (o auto-atender é rápido demais). Está só coberta no mapeamento unitário.
+  - O número de acesso à caixa postal (`*97`) é fixo no código.
 **5F — Validação final contra um FreePBX real em VM KVM** (pendente)
 
 Notas do que se aprendeu na 5A:

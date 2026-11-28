@@ -8,8 +8,8 @@ use alolinux_core::secrets::{
 use alolinux_core::store::{self, Favorites, History, HistoryEntry};
 use alolinux_core::{
     call_ended_text, call_state_text, enumerate_audio_devices, registration_text, AudioDevice,
-    Backend, BackendEvent, CallId, CallInfo, CallModel, Command, Config, Notice, Registration,
-    SessionOptions,
+    Backend, BackendEvent, BuddyState, CallId, CallInfo, CallModel, Command, Config, Notice,
+    Registration, SessionOptions,
 };
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
@@ -18,6 +18,8 @@ use std::rc::Rc;
 use std::time::Instant;
 
 const KEYS: [&str; 12] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#"];
+/// Acesso à caixa postal no FreePBX/Asterisk (padrão `*97`).
+const VOICEMAIL_NUMBER: &str = "*97";
 const NOTIFICATION_ID: &str = "incoming-call";
 
 /// Conclui o salvamento: recebe o resultado do chaveiro (`None` = ainda sem resposta).
@@ -31,6 +33,8 @@ struct Widgets {
     reg_label: gtk::Label,
     entry: gtk::Entry,
     dial_button: gtk::Button,
+    /// Aparece quando há recados novos na caixa postal; liga para o acesso à caixa postal.
+    voicemail_button: gtk::Button,
     // página de chamada
     avatar: adw::Avatar,
     peer: gtk::Label,
@@ -338,15 +342,29 @@ impl App {
         }
     }
 
+    /// Pede ao backend para monitorar (BLF) exatamente os ramais dos favoritos.
+    fn sync_watch(&self) {
+        let numbers = self
+            .favorites
+            .borrow()
+            .entries
+            .iter()
+            .map(|f| f.number.clone())
+            .collect();
+        self.send(Command::Watch(numbers));
+    }
+
     fn add_favorite(&self, name: &str, number: &str) {
         self.favorites.borrow_mut().add(name, number);
         self.save_favorites();
+        self.sync_watch();
         self.render_lists();
     }
 
     fn remove_favorite(&self, number: &str) {
         self.favorites.borrow_mut().remove(number);
         self.save_favorites();
+        self.sync_watch();
         self.render_lists();
     }
 
@@ -459,7 +477,22 @@ impl App {
 
         clear_list(&w.favorites_list);
         for f in &favorites.entries {
-            let row = list_row(&f.name, &f.number);
+            let state = self.model.borrow().buddy_state(&f.number);
+            let (css, text) = match state {
+                Some(BuddyState::Idle) => ("success", "Livre"),
+                Some(BuddyState::Ringing) => ("warning", "Tocando"),
+                Some(BuddyState::Busy) => ("error", "Em chamada"),
+                Some(BuddyState::Unknown) | None => ("dim-label", ""),
+            };
+            let subtitle = if text.is_empty() {
+                f.number.clone()
+            } else {
+                format!("{} • {text}", f.number)
+            };
+            let row = list_row(&f.name, &subtitle);
+            let dot = gtk::Image::from_icon_name("media-record-symbolic");
+            dot.add_css_class(css);
+            row.add_prefix(&dot);
             row.add_suffix(&action_button(
                 "user-trash-symbolic",
                 "Remover",
@@ -764,7 +797,15 @@ impl App {
         if matches!(ev, BackendEvent::CallPlaced { .. } | BackendEvent::Error(_)) {
             self.dial_pending.set(false);
         }
+        let was_registered = self.model.borrow().registration == Registration::Registered;
         let notices = self.model.borrow_mut().apply(&ev, Instant::now());
+        let now_registered = self.model.borrow().registration == Registration::Registered;
+        if now_registered && !was_registered {
+            self.sync_watch();
+        }
+        if matches!(ev, BackendEvent::Sip(alolinux_core::Event::Buddy { .. })) {
+            self.render_lists();
+        }
         for n in notices {
             match n {
                 Notice::IncomingCall { from, .. } | Notice::IncomingWhileBusy { from, .. } => {
@@ -785,6 +826,10 @@ impl App {
                     self.record_history(&n, declined);
                 }
                 Notice::TransferDone { .. } => self.toast("Chamada transferida"),
+                Notice::NewVoicemail { new } => self.toast(&format!(
+                    "Novo recado na caixa postal ({new} {})",
+                    if new == 1 { "nova" } else { "novas" }
+                )),
                 Notice::Error(msg) => self.toast(&msg),
             }
         }
@@ -816,7 +861,14 @@ impl App {
         let (can_add, muted, no_calls) = (m.can_add_call(), m.muted, m.calls.is_empty());
         let can_dial = m.can_dial();
         let registered = m.registration == Registration::Registered;
+        let new_voicemails = m.mwi.new;
         drop(m);
+
+        w.voicemail_button.set_visible(new_voicemails > 0);
+        w.voicemail_button.set_label(&format!(
+            "Caixa postal • {new_voicemails} {}",
+            if new_voicemails == 1 { "nova" } else { "novas" }
+        ));
 
         if no_calls {
             w.stack.set_visible_child_name("dial");
@@ -1241,7 +1293,16 @@ fn build_widgets(application: &adw::Application) -> Widgets {
         .margin_end(24)
         .valign(gtk::Align::Center)
         .build();
+    let voicemail_button = gtk::Button::builder()
+        .halign(gtk::Align::Center)
+        .visible(false)
+        .action_name("app.call-number")
+        .action_target(&VOICEMAIL_NUMBER.to_variant())
+        .build();
+    voicemail_button.add_css_class("suggested-action");
+    voicemail_button.add_css_class("pill");
     dial_page.append(&reg_label);
+    dial_page.append(&voicemail_button);
     dial_page.append(&entry);
     let dial_keypad = new_keypad_grid();
     dial_page.append(&dial_keypad);
@@ -1457,6 +1518,7 @@ fn build_widgets(application: &adw::Application) -> Widgets {
         reg_label,
         entry,
         dial_button,
+        voicemail_button,
         avatar,
         peer,
         state,
