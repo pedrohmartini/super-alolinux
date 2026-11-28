@@ -11,6 +11,7 @@ CLI=$PWD/target/debug/alolinux
 OUT=${1:-$(mktemp -d)}
 TMP=$(mktemp -d)
 DISP=:97
+export ALOLINUX_DATA_DIR=$TMP/data   # o histórico de teste não toca no seu
 export DISPLAY=$DISP
 fail=0
 
@@ -58,7 +59,7 @@ shot 01-idle
 echo "== A) ligar para 1002 digitando + Enter, DTMF pelo teclado da tela, desligar"
 cli 1002 teste1002 "$TMP/callee.log" --auto-answer --exit-after-call
 wait_for "$TMP/callee.log" "registrado" 15 || { echo "  1002 não registrou"; fail=1; }
-click 200 246; xdotool type --delay 60 1002; xdotool key Return
+click 200 222; xdotool type --delay 60 1002; xdotool key Return
 check "1002 atendeu (CONFIRMED)" wait_for "$TMP/callee.log" "estado: CONFIRMED" 15
 sleep 1; shot 02-in-call
 click 122 459; click 122 459                      # mudo liga e desliga (não deve dar erro)
@@ -95,6 +96,12 @@ click 372 28                                      # fecha a janela
 check "1002 viu o desligamento limpo" wait_for "$TMP/caller3.log" "DISCONNECTED (200" 10
 sleep 2
 check "a interface encerrou" bash -c '! pgrep -x super-alolinux >/dev/null'
+
+echo "== histórico gravado pelas chamadas anteriores"
+H="$TMP/data/history.toml"
+check "histórico criado (0600)" test "$(stat -c %a "$H" 2>/dev/null)" = "600"
+check "chamada feita e conversada (1002)" bash -c "grep -q 'outcome = \"answered\"' '$H' && grep -q 'direction = \"outgoing\"' '$H'"
+check "chamada recusada registrada" grep -q 'outcome = "rejected"' "$H"
 
 echo "== E) chamada em espera: atender a segunda coloca a primeira em espera; retomar troca"
 GDK_BACKEND=x11 GSK_RENDERER=cairo LIBGL_ALWAYS_SOFTWARE=1 ALOLINUX_PASSWORD=teste1001 \
@@ -140,6 +147,16 @@ chans=$(docker exec alolinux-asterisk asterisk -rx 'core show channels concise')
 check "1002 e 1003 ficaram ligados entre si" bash -c "echo '$chans' | grep -q 'PJSIP/1002-' && echo '$chans' | grep -q 'PJSIP/1003-'"
 check "1001 saiu da chamada" bash -c "! echo '$chans' | grep -q 'PJSIP/1001-'"
 shot 17-after-transfer
+click 372 28; sleep 2
+
+echo "== H) recentes e favoritos"
+GDK_BACKEND=x11 GSK_RENDERER=cairo LIBGL_ALWAYS_SOFTWARE=1 ALOLINUX_PASSWORD=teste1001 \
+  dbus-run-session -- "$GUI" --config "$TMP/1001.toml" --null-audio > "$TMP/gui5.log" 2>&1 &
+sleep 5
+click 200 745; sleep 1; shot 18-recents
+click 312 136; sleep 1; shot 19-after-star
+click 302 745; sleep 1; shot 20-favorites
+check "favorito gravado" test -s "$TMP/favorites.toml"
 click 372 28; sleep 2
 
 echo "== F) primeira execução: configurar pela tela, salvar e registrar (ramal 1002)"

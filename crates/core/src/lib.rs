@@ -5,11 +5,12 @@ pub mod call_model;
 pub mod config;
 pub mod secrets;
 pub mod session;
+pub mod store;
 
 pub use backend::{Backend, BackendEvent, Command};
 pub use call_model::{
-    call_ended_text, call_state_text, display_peer, format_duration, registration_text,
-    transfer_completed, CallInfo, CallModel, Direction, Notice, Registration,
+    call_ended_text, call_state_text, display_peer, format_duration, peer_number,
+    registration_text, transfer_completed, CallInfo, CallModel, Direction, Notice, Registration,
 };
 pub use config::{Config, ConfigError, EchoCanceller};
 pub use pjsua::{AudioDevice, CallId};

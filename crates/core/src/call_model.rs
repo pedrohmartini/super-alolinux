@@ -20,7 +20,8 @@ pub enum Registration {
     StartFailed(String),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Direction {
     Incoming,
     Outgoing,
@@ -32,6 +33,8 @@ pub struct CallInfo {
     pub direction: Direction,
     /// Nome ou ramal do outro lado, já pronto para exibir.
     pub peer: String,
+    /// Número/ramal do outro lado (para ligar de volta).
+    pub number: String,
     pub state: CallState,
     /// Quando a conversa começou (estado `Confirmed`).
     pub connected_at: Option<Instant>,
@@ -72,6 +75,7 @@ pub enum Notice {
     CallEnded {
         call_id: CallId,
         peer: String,
+        number: String,
         direction: Direction,
         /// Duração da conversa; `None` se nunca foi atendida.
         duration: Option<Duration>,
@@ -99,6 +103,22 @@ impl Default for CallModel {
     fn default() -> Self {
         CallModel::new()
     }
+}
+
+/// Número/ramal de `"Maria" <sip:1002@pbx>`, `sip:1002@pbx` ou `1002` (o que se disca de volta).
+pub fn peer_number(raw: &str) -> String {
+    let raw = raw.trim();
+    let uri = match (raw.find('<'), raw.find('>')) {
+        (Some(a), Some(b)) if b > a => &raw[a + 1..b],
+        _ => raw,
+    };
+    let uri = uri
+        .trim_start_matches("sips:")
+        .trim_start_matches("sip:")
+        .split(';')
+        .next()
+        .unwrap_or(uri);
+    uri.split('@').next().unwrap_or(uri).to_string()
 }
 
 /// Extrai um nome amigável de `"Maria" <sip:1002@pbx>` ou `<sip:1002@pbx>` ou `sip:1002@pbx`.
@@ -176,11 +196,13 @@ impl CallModel {
         self.calls.iter_mut().find(|c| c.id == id)
     }
 
-    fn new_call(id: CallId, direction: Direction, peer: String, state: CallState) -> CallInfo {
+    /// `raw`: o cabeçalho From / o alvo discado (pode ser vazio).
+    fn new_call(id: CallId, direction: Direction, raw: &str, state: CallState) -> CallInfo {
         CallInfo {
             id,
             direction,
-            peer,
+            peer: display_peer(raw),
+            number: peer_number(raw),
             state,
             connected_at: None,
             on_hold: false,
@@ -203,11 +225,14 @@ impl CallModel {
             BackendEvent::Error(msg) => notices.push(Notice::Error(msg.clone())),
             BackendEvent::CallPlaced { call_id, target } => match self.call_mut(*call_id) {
                 // O evento Calling do PJSIP pode chegar antes: só completa o nome.
-                Some(c) => c.peer = display_peer(target),
+                Some(c) => {
+                    c.peer = display_peer(target);
+                    c.number = peer_number(target);
+                }
                 None => self.calls.push(Self::new_call(
                     *call_id,
                     Direction::Outgoing,
-                    display_peer(target),
+                    target,
                     CallState::Calling,
                 )),
             },
@@ -240,7 +265,7 @@ impl CallModel {
                     self.calls.push(Self::new_call(
                         *call_id,
                         Direction::Incoming,
-                        peer.clone(),
+                        from,
                         CallState::Incoming,
                     ));
                 }
@@ -271,12 +296,8 @@ impl CallModel {
                     }
                     // Estado de discagem que chegou antes do `CallPlaced`.
                     None if *state == CallState::Calling => {
-                        self.calls.push(Self::new_call(
-                            *call_id,
-                            Direction::Outgoing,
-                            String::new(),
-                            *state,
-                        ));
+                        self.calls
+                            .push(Self::new_call(*call_id, Direction::Outgoing, "", *state));
                         return;
                     }
                     None => return, // chamada desconhecida ou já encerrada
@@ -294,6 +315,7 @@ impl CallModel {
                             direction: c.direction,
                             duration: c.elapsed(now),
                             peer: c.peer,
+                            number: c.number,
                             reason,
                         });
                     }
@@ -469,6 +491,14 @@ mod tests {
     }
 
     #[test]
+    fn peer_numbers() {
+        assert_eq!(peer_number("\"Maria\" <sip:1002@pbx.local>"), "1002");
+        assert_eq!(peer_number("sip:+5511999@x;user=phone"), "+5511999");
+        assert_eq!(peer_number("1002"), "1002");
+        assert_eq!(peer_number(""), "");
+    }
+
+    #[test]
     fn status_texts() {
         let t0 = Instant::now();
         let mut m = CallModel::new();
@@ -517,6 +547,7 @@ mod tests {
         let ended = |direction, duration, reason: &str| Notice::CallEnded {
             call_id: 1,
             peer: "1002".into(),
+            number: "1002".into(),
             direction,
             duration,
             reason: reason.into(),
@@ -625,6 +656,7 @@ mod tests {
                 call_id: 3,
                 direction: Direction::Outgoing,
                 peer: "1002".into(),
+                number: "1002".into(),
                 duration: Some(Duration::from_secs(10)),
                 reason: "Normal call clearing".into()
             }]
@@ -680,6 +712,7 @@ mod tests {
                 call_id: 1,
                 direction: Direction::Incoming,
                 peer: "Ana".into(),
+                number: "1005".into(),
                 duration: Some(Duration::from_secs(3)),
                 reason: "código 200".into()
             }]
@@ -701,6 +734,7 @@ mod tests {
                 call_id: 2,
                 direction: Direction::Incoming,
                 peer: "1009".into(),
+                number: "1009".into(),
                 duration: None,
                 reason: "Request Terminated".into()
             }]
