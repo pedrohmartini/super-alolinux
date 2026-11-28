@@ -3,7 +3,7 @@
 use alolinux_core::config::{self, Config, EchoCanceller};
 use alolinux_core::{Session, SessionOptions};
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use pjsua::{CallId, CallState, Endpoint, EndpointConfig, Event};
+use pjsua::{CallId, CallState, Endpoint, EndpointConfig, Event, MediaStatus};
 use std::io::BufRead;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -142,10 +142,16 @@ enum Msg {
 
 const HELP: &str = "\
 comandos:
-  ligar <destino>     disca para um ramal/número (ou URI sip:)      [call]
+  ligar <destino>     disca (com chamada ativa, a atual vai para espera) [call]
   atender             atende a chamada recebida                      [answer]
   recusar             recusa a chamada recebida                      [reject]
   desligar            encerra a chamada atual                        [hangup]
+  espera / retomar    coloca a chamada atual em espera / a retoma    [hold/resume]
+  trocar              alterna entre a chamada atual e a em espera    [swap]
+  transferir <dest>   transferência cega da chamada atual            [xfer]
+  transferir-com      transferência assistida: a chamada em espera passa a falar
+                      com a chamada atual (de consulta)              [attxfer]
+  chamadas            lista as chamadas                              [calls]
   dtmf <dígitos>      envia tons DTMF (0-9 * # A-D)
   mudo / voz          silencia / reativa o microfone                 [mute/unmute]
   stats               estatísticas RTP da chamada atual
@@ -270,6 +276,8 @@ struct State {
     registered: bool,
     ever_registered: bool,
     current: Option<CallId>,
+    /// Chamada em espera (por nós) enquanto falamos com outra.
+    held: Option<CallId>,
     incoming: Option<CallId>,
     confirmed_once: bool,
     muted: bool,
@@ -298,6 +306,7 @@ fn handle_event(
     ev: Event,
 ) -> Option<ExitCode> {
     let batch = args.call.is_some() || args.exit_after_call;
+    let hang_up_after_transfer = alolinux_core::transfer_completed(&ev);
     match ev {
         Event::Registration {
             code,
@@ -331,6 +340,15 @@ fn handle_event(
             }
         }
         Event::IncomingCall { call_id, from, .. } => {
+            if st.current.is_some() {
+                // Outra chamada em andamento: não a substitui; o usuário decide.
+                println!("[chamada {call_id}] recebendo de {from} (há outra chamada em andamento)");
+                println!(
+                    "            `atender` coloca a atual em espera; `recusar` mantém a atual"
+                );
+                st.incoming = Some(call_id);
+                return None;
+            }
             println!("[chamada {call_id}] recebendo de {from}");
             st.current = Some(call_id);
             if args.auto_answer {
@@ -369,7 +387,12 @@ fn handle_event(
                 }
                 CallState::Disconnected => {
                     if st.current == Some(call_id) {
-                        st.current = None;
+                        st.current = st.held.take();
+                        if let Some(h) = st.current {
+                            println!("[chamada {h}] é a chamada atual (em espera: `retomar`)");
+                        }
+                    } else if st.held == Some(call_id) {
+                        st.held = None;
                     }
                     if st.incoming == Some(call_id) {
                         st.incoming = None;
@@ -385,7 +408,27 @@ fn handle_event(
                 _ => {}
             }
         }
-        Event::MediaActive { call_id } => println!("[chamada {call_id}] áudio ativo"),
+        Event::MediaState { call_id, status } => match status {
+            MediaStatus::Active => println!("[chamada {call_id}] áudio ativo"),
+            MediaStatus::LocalHold => println!("[chamada {call_id}] em espera (por nós)"),
+            MediaStatus::RemoteHold => println!("[chamada {call_id}] em espera (pelo outro lado)"),
+            MediaStatus::Error => println!("[chamada {call_id}] erro de áudio"),
+            MediaStatus::None => {}
+        },
+        Event::TransferStatus {
+            call_id,
+            code,
+            text,
+            finished,
+        } => {
+            println!(
+                "[chamada {call_id}] transferência: {code} {text}{}",
+                if finished { " (final)" } else { "" }
+            );
+            if let Some(id) = hang_up_after_transfer {
+                let _ = session.hangup(id);
+            }
+        }
         Event::Dtmf { call_id, digit } => println!("[chamada {call_id}] DTMF recebido: {digit}"),
     }
     None
@@ -411,26 +454,97 @@ fn handle_line(session: &Session, st: &mut State, line: &str) -> bool {
         "ligar" | "call" => {
             if rest.is_empty() {
                 println!("uso: ligar <destino>");
-            } else if st.current.is_some() {
-                println!("já existe uma chamada em andamento");
+            } else if st.held.is_some() {
+                println!("já há uma chamada em espera; encerre ou retome uma delas antes");
             } else {
+                // Com uma chamada ativa, ela vai para espera (como em qualquer telefone).
+                let previous = st.current;
+                if let Some(cur) = previous {
+                    report(session.hold(cur));
+                }
                 match session.call(rest) {
                     Ok(id) => {
+                        st.held = previous;
                         st.current = Some(id);
                         println!("[chamada {id}] discando {rest}");
                     }
-                    Err(e) => eprintln!("erro: {e}"),
+                    Err(e) => {
+                        eprintln!("erro: {e}");
+                        if let Some(cur) = previous {
+                            report(session.resume(cur));
+                        }
+                    }
                 }
             }
         }
         "atender" | "answer" => match st.incoming {
-            Some(id) => report(session.answer(id)),
+            Some(id) => {
+                if let Some(cur) = st.current.filter(|c| *c != id) {
+                    report(session.hold(cur));
+                    st.held = Some(cur);
+                }
+                st.current = Some(id);
+                report(session.answer(id));
+            }
             None => println!("nenhuma chamada recebida aguardando"),
         },
         "recusar" | "reject" => match st.incoming {
-            Some(id) => report(session.reject(id)),
+            Some(id) => {
+                if st.current == Some(id) {
+                    st.current = None;
+                }
+                report(session.reject(id));
+            }
             None => println!("nenhuma chamada recebida aguardando"),
         },
+        "espera" | "hold" => {
+            if let Some(id) = need_call(st) {
+                report(session.hold(id));
+            }
+        }
+        "retomar" | "resume" => {
+            if let Some(id) = need_call(st) {
+                report(session.resume(id));
+            }
+        }
+        "trocar" | "swap" => match (st.current, st.held) {
+            (Some(cur), Some(held)) => {
+                report(session.hold(cur));
+                report(session.resume(held));
+                st.current = Some(held);
+                st.held = Some(cur);
+            }
+            _ => println!("é preciso ter uma chamada atual e outra em espera"),
+        },
+        "transferir" | "xfer" => {
+            if rest.is_empty() {
+                println!("uso: transferir <destino>");
+            } else if let Some(id) = need_call(st) {
+                report(session.transfer(id, rest));
+            }
+        }
+        "transferir-com" | "attxfer" => match (st.held, st.current) {
+            (Some(held), Some(cur)) => report(session.transfer_attended(held, cur)),
+            _ => println!(
+                "é preciso ter uma chamada em espera (a transferir) e uma atual (de consulta)"
+            ),
+        },
+        "chamadas" | "calls" => {
+            match (st.current, st.held, st.incoming) {
+                (None, None, None) => println!("nenhuma chamada"),
+                (cur, held, inc) => {
+                    if let Some(id) = cur {
+                        println!("  atual:      chamada {id}");
+                    }
+                    if let Some(id) = held {
+                        println!("  em espera:  chamada {id}");
+                    }
+                    if let Some(id) = inc.filter(|i| Some(*i) != cur) {
+                        println!("  tocando:    chamada {id}");
+                    }
+                }
+            };
+        }
         "desligar" | "hangup" => {
             if let Some(id) = need_call(st) {
                 report(session.hangup(id));

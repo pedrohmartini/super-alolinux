@@ -72,6 +72,10 @@ pub enum Notice {
         duration: Option<Duration>,
         reason: String,
     },
+    /// O servidor confirmou a transferência pedida por nós.
+    TransferDone {
+        call_id: CallId,
+    },
     Error(String),
 }
 
@@ -240,7 +244,21 @@ impl CallModel {
                     self.muted = false;
                 }
             }
-            Event::MediaActive { .. } | Event::Dtmf { .. } => {}
+            Event::TransferStatus {
+                call_id,
+                code,
+                text,
+                finished: true,
+            } => {
+                if (200..300).contains(code) {
+                    notices.push(Notice::TransferDone { call_id: *call_id });
+                } else {
+                    notices.push(Notice::Error(format!(
+                        "Transferência recusada ({code} {text})"
+                    )));
+                }
+            }
+            Event::MediaState { .. } | Event::TransferStatus { .. } | Event::Dtmf { .. } => {}
         }
     }
 }
@@ -249,6 +267,20 @@ fn status_text(code: u16) -> String {
     match code {
         0 => String::new(),
         c => format!("código {c}"),
+    }
+}
+
+/// Se `ev` confirma uma transferência pedida por nós, devolve a chamada que deve ser encerrada:
+/// quem transferiu desliga a própria chamada (comportamento padrão dos telefones SIP).
+pub fn transfer_completed(ev: &Event) -> Option<CallId> {
+    match ev {
+        Event::TransferStatus {
+            call_id,
+            code,
+            finished: true,
+            ..
+        } if (200..300).contains(code) => Some(*call_id),
+        _ => None,
     }
 }
 
@@ -629,6 +661,55 @@ mod tests {
         assert!(m.muted);
         m.apply(&state(1, CallState::Disconnected, 200, "OK"), t0);
         assert!(!m.muted);
+    }
+
+    #[test]
+    fn transfer_results_become_notices_only_when_final() {
+        let t0 = Instant::now();
+        let mut m = CallModel::new();
+        let st = |code: u16, text: &str, finished: bool| {
+            sip(Event::TransferStatus {
+                call_id: 4,
+                code,
+                text: text.into(),
+                finished,
+            })
+        };
+        assert!(m.apply(&st(100, "Trying", false), t0).is_empty());
+        assert!(m.apply(&st(180, "Ringing", false), t0).is_empty());
+        assert_eq!(
+            m.apply(&st(200, "OK", true), t0),
+            vec![Notice::TransferDone { call_id: 4 }]
+        );
+        assert_eq!(
+            m.apply(&st(400, "Bad Request", true), t0),
+            vec![Notice::Error(
+                "Transferência recusada (400 Bad Request)".into()
+            )]
+        );
+    }
+
+    #[test]
+    fn only_a_final_2xx_transfer_ends_our_call() {
+        let st = |code: u16, finished: bool| Event::TransferStatus {
+            call_id: 9,
+            code,
+            text: String::new(),
+            finished,
+        };
+        assert_eq!(transfer_completed(&st(200, true)), Some(9));
+        assert_eq!(transfer_completed(&st(202, true)), Some(9));
+        assert_eq!(transfer_completed(&st(200, false)), None); // ainda não é o final
+        assert_eq!(transfer_completed(&st(180, false)), None);
+        assert_eq!(transfer_completed(&st(400, true)), None);
+        assert_eq!(transfer_completed(&st(603, true)), None);
+        assert_eq!(
+            transfer_completed(&Event::Dtmf {
+                call_id: 9,
+                digit: '1'
+            }),
+            None
+        );
     }
 
     #[test]

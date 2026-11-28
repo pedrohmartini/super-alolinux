@@ -9,7 +9,7 @@ mod event;
 mod pjstr;
 
 pub use error::{Error, Result};
-pub use event::{AccountId, CallId, CallState, Event};
+pub use event::{AccountId, CallId, CallState, Event, MediaStatus};
 
 use error::check;
 use pjstr::{from_pj, to_pj};
@@ -354,6 +354,58 @@ impl Endpoint {
         unsafe { sys::pjsua_call_hangup_all() }
     }
 
+    /// Coloca a chamada em espera (re-INVITE `sendonly`).
+    pub fn hold(&self, call_id: CallId) -> Result<()> {
+        register_current_thread();
+        // SAFETY: msg_data opcional nulo.
+        check(
+            unsafe { sys::pjsua_call_set_hold(call_id, ptr::null()) },
+            "colocar em espera",
+        )
+    }
+
+    /// Retoma uma chamada em espera por nós.
+    pub fn resume(&self, call_id: CallId) -> Result<()> {
+        register_current_thread();
+        // SAFETY: a flag UNHOLD é o jeito documentado de retomar.
+        check(
+            unsafe {
+                sys::pjsua_call_reinvite(
+                    call_id,
+                    sys::pjsua_call_flag_PJSUA_CALL_UNHOLD,
+                    ptr::null(),
+                )
+            },
+            "retomar chamada",
+        )
+    }
+
+    /// Transferência cega: pede ao outro lado que ligue para `uri` (REFER).
+    pub fn transfer(&self, call_id: CallId, uri: &str) -> Result<()> {
+        register_current_thread();
+        let c = CString::new(uri).map_err(|_| Error::msg("transferir", "URI contém NUL"))?;
+        // SAFETY: `c` termina em NUL; `uri` vive durante a chamada.
+        unsafe {
+            check(sys::pjsua_verify_sip_url(c.as_ptr()), "URI SIP inválida")?;
+            let dst = to_pj(uri);
+            check(
+                sys::pjsua_call_xfer(call_id, &dst, ptr::null()),
+                "transferir",
+            )
+        }
+    }
+
+    /// Transferência assistida: `call_id` (a chamada que será transferida, em espera) passa a
+    /// falar com quem está em `dest_call_id` (a chamada de consulta) — REFER com Replaces.
+    pub fn transfer_attended(&self, call_id: CallId, dest_call_id: CallId) -> Result<()> {
+        register_current_thread();
+        // SAFETY: ids de chamada; o PJSIP valida se existem.
+        check(
+            unsafe { sys::pjsua_call_xfer_replaces(call_id, dest_call_id, 0, ptr::null()) },
+            "transferir (assistida)",
+        )
+    }
+
     /// Envia dígitos DTMF (`0-9 * # A-D`) por RFC 4733.
     pub fn send_dtmf(&self, call_id: CallId, digits: &str) -> Result<()> {
         register_current_thread();
@@ -561,6 +613,7 @@ unsafe fn init_inner(cfg: &EndpointConfig) -> Result<()> {
     ua.cb.on_incoming_call = Some(on_incoming_call);
     ua.cb.on_call_state = Some(on_call_state);
     ua.cb.on_call_media_state = Some(on_call_media_state);
+    ua.cb.on_call_transfer_status = Some(on_call_transfer_status);
     ua.cb.on_dtmf_digit2 = Some(on_dtmf_digit2);
 
     let mut log: sys::pjsua_logging_config = std::mem::zeroed();
@@ -654,13 +707,32 @@ unsafe extern "C" fn on_call_state(call_id: sys::pjsua_call_id, _e: *mut sys::pj
 
 unsafe extern "C" fn on_call_media_state(call_id: sys::pjsua_call_id) {
     let Some(ci) = call_info(call_id) else { return };
-    if ci.media_status == sys::pjsua_call_media_status_PJSUA_CALL_MEDIA_ACTIVE && ci.conf_slot >= 0
-    {
+    let status = MediaStatus::from_raw(ci.media_status);
+    if status == MediaStatus::Active && ci.conf_slot >= 0 {
         // Liga a chamada ao dispositivo de som (slot 0) nos dois sentidos.
         sys::pjsua_conf_connect(ci.conf_slot, 0);
         sys::pjsua_conf_connect(0, ci.conf_slot);
-        emit(Event::MediaActive { call_id });
     }
+    emit(Event::MediaState { call_id, status });
+}
+
+unsafe extern "C" fn on_call_transfer_status(
+    call_id: sys::pjsua_call_id,
+    st_code: std::ffi::c_int,
+    st_text: *const sys::pj_str_t,
+    final_: sys::pj_bool_t,
+    _p_cont: *mut sys::pj_bool_t,
+) {
+    emit(Event::TransferStatus {
+        call_id,
+        code: st_code as u16,
+        text: if st_text.is_null() {
+            String::new()
+        } else {
+            from_pj(&*st_text)
+        },
+        finished: final_ != 0,
+    });
 }
 
 unsafe extern "C" fn on_dtmf_digit2(

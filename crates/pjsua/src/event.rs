@@ -43,6 +43,30 @@ impl fmt::Display for CallState {
     }
 }
 
+/// Estado da mídia (áudio) de uma chamada.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaStatus {
+    None,
+    Active,
+    /// Nós colocamos a chamada em espera.
+    LocalHold,
+    /// O outro lado colocou a chamada em espera.
+    RemoteHold,
+    Error,
+}
+
+impl MediaStatus {
+    pub(crate) fn from_raw(raw: sys::pjsua_call_media_status) -> Self {
+        match raw {
+            sys::pjsua_call_media_status_PJSUA_CALL_MEDIA_ACTIVE => MediaStatus::Active,
+            sys::pjsua_call_media_status_PJSUA_CALL_MEDIA_LOCAL_HOLD => MediaStatus::LocalHold,
+            sys::pjsua_call_media_status_PJSUA_CALL_MEDIA_REMOTE_HOLD => MediaStatus::RemoteHold,
+            sys::pjsua_call_media_status_PJSUA_CALL_MEDIA_ERROR => MediaStatus::Error,
+            _ => MediaStatus::None,
+        }
+    }
+}
+
 /// Eventos emitidos pelos callbacks do PJSIP. Chegam por um canal, nunca com a UI bloqueada.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
@@ -63,8 +87,16 @@ pub enum Event {
         status_code: u16,
         reason: String,
     },
-    MediaActive {
+    MediaState {
         call_id: CallId,
+        status: MediaStatus,
+    },
+    /// Andamento de uma transferência que NÓS pedimos (código SIP do NOTIFY do REFER).
+    TransferStatus {
+        call_id: CallId,
+        code: u16,
+        text: String,
+        finished: bool,
     },
     Dtmf {
         call_id: CallId,
@@ -87,6 +119,15 @@ mod tests {
             CallState::Disconnected
         );
         assert_eq!(CallState::from_raw(999), CallState::Null);
+        assert_eq!(
+            MediaStatus::from_raw(sys::pjsua_call_media_status_PJSUA_CALL_MEDIA_LOCAL_HOLD),
+            MediaStatus::LocalHold
+        );
+        assert_eq!(
+            MediaStatus::from_raw(sys::pjsua_call_media_status_PJSUA_CALL_MEDIA_REMOTE_HOLD),
+            MediaStatus::RemoteHold
+        );
+        assert_eq!(MediaStatus::from_raw(77), MediaStatus::None);
         assert_eq!(CallState::Confirmed.to_string(), "CONFIRMED");
     }
 }

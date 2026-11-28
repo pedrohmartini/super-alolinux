@@ -15,6 +15,12 @@ pub enum Command {
     /// Responde 486 (ocupado) a uma chamada que chega durante outra.
     Busy(CallId),
     Hangup(CallId),
+    Hold(CallId),
+    Resume(CallId),
+    /// Transferência cega para um ramal/número/URI.
+    Transfer(CallId, String),
+    /// Transferência assistida: (chamada transferida, chamada de consulta).
+    TransferAttended(CallId, CallId),
     Dtmf(CallId, String),
     SetMuted(bool),
 }
@@ -91,6 +97,10 @@ impl Backend {
                             {
                                 let _ = session.set_muted(false);
                             }
+                            // Transferência confirmada: desliga a nossa chamada.
+                            if let Some(id) = crate::call_model::transfer_completed(&ev) {
+                                let _ = session.hangup(id);
+                            }
                             on_event(BackendEvent::Sip(ev));
                         }
                         Msg::Cmd(cmd) => run_command(&session, cmd, &on_event),
@@ -144,6 +154,26 @@ fn run_command(session: &Session, cmd: Command, on_event: &impl Fn(BackendEvent)
         Command::Hangup(id) => {
             if let Err(e) = session.hangup(id) {
                 err("Não foi possível desligar", e);
+            }
+        }
+        Command::Hold(id) => {
+            if let Err(e) = session.hold(id) {
+                err("Não foi possível colocar em espera", e);
+            }
+        }
+        Command::Resume(id) => {
+            if let Err(e) = session.resume(id) {
+                err("Não foi possível retomar", e);
+            }
+        }
+        Command::Transfer(id, target) => {
+            if let Err(e) = session.transfer(id, &target) {
+                err("Não foi possível transferir", e);
+            }
+        }
+        Command::TransferAttended(id, with) => {
+            if let Err(e) = session.transfer_attended(id, with) {
+                err("Não foi possível transferir", e);
             }
         }
         Command::Dtmf(id, digits) => {

@@ -166,6 +166,28 @@ impl Session {
         Ok(self.endpoint.hangup(call_id)?)
     }
 
+    pub fn hold(&self, call_id: CallId) -> Result<(), SessionError> {
+        Ok(self.endpoint.hold(call_id)?)
+    }
+
+    pub fn resume(&self, call_id: CallId) -> Result<(), SessionError> {
+        Ok(self.endpoint.resume(call_id)?)
+    }
+
+    /// Transferência cega para um ramal/número (ou URI SIP completa).
+    pub fn transfer(&self, call_id: CallId, target: &str) -> Result<(), SessionError> {
+        let uri = self.config.dial_uri(target)?;
+        Ok(self.endpoint.transfer(call_id, &uri)?)
+    }
+
+    pub fn transfer_attended(
+        &self,
+        call_id: CallId,
+        consult_call_id: CallId,
+    ) -> Result<(), SessionError> {
+        Ok(self.endpoint.transfer_attended(call_id, consult_call_id)?)
+    }
+
     pub fn send_dtmf(&self, call_id: CallId, digits: &str) -> Result<(), SessionError> {
         Ok(self.endpoint.send_dtmf(call_id, digits)?)
     }

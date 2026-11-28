@@ -92,14 +92,24 @@ Base testável fora da janela (`alolinux-core`): `Backend` (thread dona da sess�
 
 ## Fase 5 — Recursos de PBX
 
-- [ ] Hold/retomar
-- [ ] Transferência cega e assistida (REFER)
-- [ ] Segunda chamada / chamada em espera
-- [ ] Histórico de chamadas
-- [ ] Agenda / favoritos
-- [ ] BLF/presença de ramais
-- [ ] MWI (indicador de caixa postal)
-- [ ] Validação final contra **FreePBX real em VM KVM** (ramal PJSIP criado pela interface do FreePBX)
+Dividida em fatias, cada uma testada e commitada.
+
+**5A — Controle de chamada no `pjsua`/CLI** (feito)
+- [x] Hold/retomar (`pjsua_call_set_hold` / reinvite UNHOLD); evento de estado de mídia (ativo, em espera por nós, em espera pelo outro lado)
+- [x] Transferência **cega** (REFER) e **assistida** (REFER com Replaces); evento com o andamento (`100 Trying` … `200 OK`). Depois de uma transferência confirmada, quem transferiu desliga a própria chamada (`transfer_completed`, regra única usada pela CLI e pelo `Backend`)
+- [x] CLI com várias chamadas: `ligar` com chamada ativa põe a atual em espera; `atender` uma segunda chamada põe a atual em espera; `trocar`, `espera`, `retomar`, `transferir`, `transferir-com`, `chamadas`
+- [x] E2E com 3 ramais (`hold_and_resume`, `blind_transfer`, `attended_transfer`; o ramal de teste 1003 foi adicionado). A assistida confere no Asterisk que 1002 e 1003 ficaram ligados e o 1001 saiu
+
+**5B — Modelo com várias chamadas** (pendente): hoje o `CallModel` (e a janela) guardam uma única chamada; segunda chamada/chamada em espera só existem na CLI
+**5C — Interface** (pendente): botão de espera, segunda chamada e troca, diálogo de transferência (cega/assistida)
+**5D — Histórico e favoritos** (pendente)
+**5E — BLF (presença de ramais) e MWI (caixa postal)** (pendente; o Asterisk de teste precisa de `hint` e caixa de voz)
+**5F — Validação final contra um FreePBX real em VM KVM** (pendente)
+
+Notas do que se aprendeu na 5A:
+- Pedir a transferência milissegundos depois de atender faz o Asterisk responder `400/500`: ele ainda está montando a ponte entre as pernas (o REFER é aceito com `202` antes de o outro lado confirmar). Nenhuma pessoa faz isso, mas um teste automático precisa esperar o outro lado confirmar. Registrado no próprio teste.
+- Processos de teste mortos sem desligar deixam canais pendurados no Asterisk. O servidor de teste agora tem `rtp_timeout=20` (limpa sozinho) e cada teste e2e limpa o Asterisk antes e depois.
+- **Ainda não testado:** o que o outro lado (um telefone real) mostra ao receber hold; com `moh_passthrough=no` (padrão do Asterisk de teste) o 1002 não é avisado do hold, só ouve música de espera.
 
 ## Fase 6 — Rede e segurança
 

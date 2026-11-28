@@ -15,6 +15,35 @@ use std::time::{Duration, Instant};
 // Os ramais de teste são únicos (max_contacts=1): nada de rodar testes em paralelo.
 static SERIAL: Mutex<()> = Mutex::new(());
 
+/// Trava a execução em série e limpa o Asterisk (antes e depois): processos mortos pelo
+/// teste deixam chamadas penduradas que contaminariam o teste seguinte.
+struct Serial(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+
+fn serial() -> Serial {
+    let g = Serial(SERIAL.lock().unwrap_or_else(|e| e.into_inner()));
+    reset_asterisk();
+    g
+}
+
+impl Drop for Serial {
+    fn drop(&mut self) {
+        reset_asterisk();
+    }
+}
+
+fn reset_asterisk() {
+    let _ = Command::new("docker")
+        .args([
+            "exec",
+            "alolinux-asterisk",
+            "asterisk",
+            "-rx",
+            "channel request hangup all",
+        ])
+        .output();
+    std::thread::sleep(Duration::from_millis(800));
+}
+
 fn config_file(name: &str, codecs: &str) -> PathBuf {
     let server = std::env::var("ALOLINUX_E2E_SERVER").unwrap_or_else(|_| "127.0.0.1".into());
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
@@ -108,7 +137,7 @@ fn lines_of(child: &mut Child) -> Receiver<String> {
 #[test]
 #[ignore = "requer o Asterisk de teste (docker compose up)"]
 fn echo_call_has_rtp_both_ways() {
-    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _g = serial();
     let child = command(
         "1001",
         "teste1001",
@@ -212,7 +241,7 @@ fn two_extension_call(codec: &str, expected: &str) {
 #[test]
 #[ignore = "requer o Asterisk de teste (docker compose up)"]
 fn call_between_extensions_with_each_codec() {
-    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _g = serial();
     for (codec, expected) in [
         ("PCMU", "PCMU/8000"),
         ("PCMA", "PCMA/8000"),
@@ -226,7 +255,7 @@ fn call_between_extensions_with_each_codec() {
 #[test]
 #[ignore = "requer o Asterisk de teste (docker compose up)"]
 fn wrong_password_fails_registration() {
-    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _g = serial();
     let child = command("1001", "senha-errada", "PCMU", &["--call", "600"])
         .spawn()
         .unwrap();
@@ -262,7 +291,7 @@ fn wait_for(rx: &Receiver<String>, log: &mut String, needle: &str, secs: u64) {
 #[ignore = "requer o Asterisk de teste (docker compose up)"]
 fn dtmf_and_mute_through_console() {
     use std::io::Write;
-    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _g = serial();
 
     let mut callee = command(
         "1002",
@@ -311,4 +340,202 @@ fn dtmf_and_mute_through_console() {
         .filter_map(|l| l.split("DTMF recebido: ").nth(1))
         .collect();
     assert_eq!(digits, "123*#", "{callee_log}");
+}
+
+// ---------------------------------------------------------------- Fase 5: várias chamadas
+
+/// Mata o processo filho ao sair do escopo (inclusive se o teste falhar no meio).
+struct Proc(Child);
+
+impl Drop for Proc {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Um processo da CLI com a saída lida por uma thread (`rx`) e um log acumulado.
+struct Cli {
+    _proc: Proc,
+    rx: Receiver<String>,
+    log: String,
+    stdin: Option<std::process::ChildStdin>,
+}
+
+impl Cli {
+    fn start(ext: &str, password: &str, args: &[&str]) -> Cli {
+        let mut child = command(ext, password, "PCMU", args).spawn().unwrap();
+        let rx = lines_of(&mut child);
+        let stdin = child.stdin.take();
+        Cli {
+            _proc: Proc(child),
+            rx,
+            log: String::new(),
+            stdin,
+        }
+    }
+
+    fn say(&mut self, line: &str) {
+        use std::io::Write;
+        writeln!(self.stdin.as_mut().unwrap(), "{line}").unwrap();
+    }
+
+    fn wait(&mut self, needle: &str, secs: u64) {
+        wait_for(&self.rx, &mut self.log, needle, secs);
+    }
+
+    /// Como `wait`, mas aceita uma linha que já tenha sido lida antes.
+    fn wait_or_seen(&mut self, needle: &str, secs: u64) {
+        if !self.log.contains(needle) {
+            self.wait(needle, secs);
+        }
+    }
+
+    /// Lê (sem esperar mais que `secs`) o que ainda chegar.
+    fn drain(&mut self, secs: u64) {
+        let end = Instant::now() + Duration::from_secs(secs);
+        while let Ok(l) = self
+            .rx
+            .recv_timeout(end.saturating_duration_since(Instant::now()))
+        {
+            self.log.push_str(&l);
+            self.log.push('\n');
+        }
+    }
+}
+
+fn channels(asterisk: &str) -> String {
+    let out = Command::new("docker")
+        .args([
+            "exec",
+            asterisk,
+            "asterisk",
+            "-rx",
+            "core show channels concise",
+        ])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+#[ignore = "requer o Asterisk de teste (docker compose up)"]
+fn hold_and_resume() {
+    let _g = serial();
+    let mut callee = Cli::start("1002", "teste1002", &["--auto-answer", "--exit-after-call"]);
+    callee.wait("registrado", 20);
+    let mut me = Cli::start("1001", "teste1001", &[]);
+    me.wait("registrado", 20);
+
+    me.say("ligar 1002");
+    me.wait("estado: CONFIRMED", 20);
+    me.say("espera");
+    me.wait("em espera (por nós)", 10);
+    me.say("retomar");
+    // "áudio ativo" aparece ao atender e de novo ao retomar
+    me.wait("áudio ativo", 10);
+    std::thread::sleep(Duration::from_secs(2));
+    me.say("stats");
+    me.wait("[stats]", 10);
+    me.say("desligar");
+    me.wait("estado: DISCONNECTED", 10);
+    me.say("sair");
+
+    let active = me.log.matches("áudio ativo").count();
+    assert!(
+        active >= 2,
+        "esperava áudio ativo ao atender e ao retomar:\n{}",
+        me.log
+    );
+    assert!(
+        me.log.matches("em espera (por nós)").count() == 1,
+        "{}",
+        me.log
+    );
+    let (rx, tx) = stats(&me.log);
+    assert!(
+        rx > 20 && tx > 20,
+        "rx={rx} tx={tx} depois de retomar\n{}",
+        me.log
+    );
+    callee.wait("estado: DISCONNECTED", 10);
+}
+
+#[test]
+#[ignore = "requer o Asterisk de teste (docker compose up)"]
+fn blind_transfer() {
+    let _g = serial();
+    // 1003 espera ser chamado; 1001 recebe a chamada do 1002 e a transfere para o 1003.
+    let mut target = Cli::start("1003", "teste1003", &["--auto-answer", "--exit-after-call"]);
+    target.wait("registrado", 20);
+    let mut me = Cli::start("1001", "teste1001", &[]);
+    me.wait("registrado", 20);
+    let mut caller = Cli::start("1002", "teste1002", &["--call", "1001", "--duration", "10"]);
+
+    me.wait("recebendo de", 20);
+    me.say("atender");
+    me.wait("estado: CONFIRMED", 20);
+    // Espera o chamador também confirmar: transferir milissegundos depois de atender, com o
+    // servidor ainda montando a ponte entre os dois, faz o Asterisk recusar o REFER (400/500).
+    caller.wait("estado: CONFIRMED", 20);
+    std::thread::sleep(Duration::from_millis(500));
+    me.say("transferir 1003");
+    me.wait("transferência:", 10);
+    me.drain(2);
+    // mostra o que o servidor respondeu, para o diagnóstico se o 1003 não for chamado
+    println!("--- saída do 1001 após transferir:\n{}", me.log);
+    target.wait("estado: CONFIRMED", 20);
+    // depois da transferência confirmada, quem transferiu desliga a própria chamada
+    me.wait_or_seen("estado: DISCONNECTED", 15);
+    me.say("sair");
+
+    assert!(
+        me.log.contains("transferência: 200") || me.log.contains("transferência: 202"),
+        "sem confirmação da transferência:\n{}",
+        me.log
+    );
+    // o chamador original segue falando (agora com o 1003) até seu próprio desligamento
+    caller.drain(15);
+    assert!(
+        caller.log.contains("estado: DISCONNECTED"),
+        "o 1002 deveria encerrar normalmente:\n{}",
+        caller.log
+    );
+}
+
+#[test]
+#[ignore = "requer o Asterisk de teste (docker compose up)"]
+fn attended_transfer() {
+    let _g = serial();
+    let mut a = Cli::start("1002", "teste1002", &["--auto-answer", "--exit-after-call"]);
+    let mut b = Cli::start("1003", "teste1003", &["--auto-answer", "--exit-after-call"]);
+    a.wait("registrado", 20);
+    b.wait("registrado", 20);
+    let mut me = Cli::start("1001", "teste1001", &[]);
+    me.wait("registrado", 20);
+
+    me.say("ligar 1002");
+    me.wait("estado: CONFIRMED", 20);
+    // com a chamada ativa, ligar outra coloca a primeira em espera
+    me.say("ligar 1003");
+    me.wait("em espera (por nós)", 10);
+    b.wait("estado: CONFIRMED", 20);
+    me.say("chamadas");
+    me.wait("em espera:", 5);
+
+    me.say("transferir-com");
+    me.wait("transferência:", 10);
+    // o servidor deve ter ligado 1002 e 1003 entre si
+    std::thread::sleep(Duration::from_secs(3));
+    let ch = channels("alolinux-asterisk");
+    assert!(
+        ch.contains("PJSIP/1002-") && ch.contains("PJSIP/1003-"),
+        "esperava 1002 e 1003 ligados:\n{ch}\n{}",
+        me.log
+    );
+    assert!(
+        !ch.contains("PJSIP/1001-"),
+        "o 1001 deveria ter saído da ligação:\n{ch}"
+    );
+    me.say("sair");
 }

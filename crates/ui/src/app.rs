@@ -461,6 +461,7 @@ impl App {
                         self.toast(&text);
                     }
                 }
+                Notice::TransferDone { .. } => self.toast("Chamada transferida"),
                 Notice::Error(msg) => self.toast(&msg),
             }
         }
