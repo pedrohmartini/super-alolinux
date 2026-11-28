@@ -1,0 +1,60 @@
+# Super AloLinux
+
+Softphone SIP para Linux, escrito em Rust, para uso interno da empresa com um servidor **FreePBX** (Asterisk + chan_pjsip). Uso interno, sem fins comerciais.
+
+Repositório: `git@github.com:pedrohmartini/super-alolinux.git`
+Roteiro de desenvolvimento: [ROTEIRO.md](ROTEIRO.md) — leia antes de começar qualquer tarefa e atualize os checkboxes ao concluir etapas.
+
+## Decisões já tomadas (não rediscutir sem pedido do usuário)
+
+- **Pilha SIP:** PJSIP (pjproject, API `pjsua`) via **FFI**, compilado **a partir do código-fonte** pelo `build.rs` do crate `-sys`. Não usar Rust puro para SIP/RTP.
+- **Licença:** GPL-2.0-or-later (exigência do PJSIP).
+- **Interface:** CLI na fase 2, **GTK4** (`gtk4-rs`) na fase 4.
+- **Áudio:** PJSIP com backend **ALSA e PulseAudio selecionáveis**. O usuário tem melhor supressão de ruído com ALSA no Linphone, então ALSA deve ser tratado como opção de primeira classe (não só fallback).
+- **Servidor de teste:** Asterisk + PJSIP em Docker (dia a dia) e FreePBX real em VM KVM/QEMU (validação final).
+- **Plataformas-alvo:** Debian testing (desenvolvimento), Ubuntu 24.04 e Ubuntu 26.04. Não usar nada que exija toolchain/libs mais novas do que as disponíveis nelas sem checar.
+- **Idioma:** código e identificadores em inglês; documentação, mensagens de commit e interface voltada ao usuário em português (pt-BR).
+
+## Estrutura do workspace
+
+```
+super-alolinux/
+├─ crates/
+│  ├─ pjsua-sys/   # build.rs (baixa/compila pjproject) + bindgen; só FFI bruto
+│  ├─ pjsua/       # wrapper seguro: Endpoint, Account, Call, eventos
+│  ├─ core/        # pacote `alolinux-core` (não usar o nome `core`, conflita com a std): estado, config TOML, eventos
+│  ├─ cli/         # pacote `alolinux-cli`, binário de linha de comando (fase 2)
+│  └─ ui/          # GTK4 (fase 4)
+├─ docker/         # Asterisk de teste (docker-compose, pjsip.conf)
+├─ ROTEIRO.md
+└─ CLAUDE.md
+```
+
+## Regras de arquitetura
+
+- **Threads e callbacks do PJSIP:** os callbacks (`on_incoming_call`, `on_reg_state`, `on_call_state`, `on_call_media_state`) rodam em threads do PJSIP. Eles **só enviam eventos para um canal** (`mpsc`) e nunca tocam na UI nem bloqueiam. Toda thread Rust que chama o pjsua deve ser registrada com `pj_thread_register`.
+- Os comandos (discar, atender, desligar, DTMF, mute) vão da UI/CLI para uma **thread dedicada** que chama o pjsua.
+- Todo `unsafe` fica em `pjsua-sys`/`pjsua`. `core`, `cli` e `ui` usam só a API segura.
+- Senhas de ramal **nunca** vão para logs, commits ou arquivos de exemplo. Config de exemplo usa valores fictícios; credenciais reais ficam fora do git (usar o keyring do sistema quando chegar a fase de GUI).
+
+## Comandos
+
+```bash
+cargo build                      # o primeiro build compila o pjproject (demorado)
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all
+docker compose -f docker/docker-compose.yml up -d   # Asterisk de teste
+```
+
+Dependências de sistema (Debian/Ubuntu): `build-essential pkg-config libclang-dev libopus-dev libssl-dev libasound2-dev libpulse-dev uuid-dev libgtk-4-dev`. SRTP e Speex vêm embutidos no pjproject.
+
+## Convenções
+
+- `cargo fmt` e `clippy` limpos antes de cada commit.
+- Commits pequenos, uma etapa do roteiro por vez.
+- Nunca fazer `git push` sem o usuário pedir.
+- Edição Rust 2021 (compatível com o rustc dos repositórios do Ubuntu 24.04).
+- O pacote `asterisk` não existe no Debian 12/13; a imagem de teste usa `ubuntu:24.04` (Asterisk 20.6, sem codec Opus). Opus é testado contra o FreePBX real.
+- Testar contra o Asterisk de teste antes de dizer que uma etapa de chamada funciona; se não foi possível testar, dizer isso explicitamente.
+- RTP no Docker: usar `network_mode: host` (ou o range 10000-20000/udp) para evitar problemas de NAT.

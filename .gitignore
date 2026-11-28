@@ -1,0 +1,7 @@
+/target
+# build do pjproject e caches locais
+/vendor-build
+# configuração local com credenciais reais (nunca versionar)
+config.toml
+*.local.toml
+.env

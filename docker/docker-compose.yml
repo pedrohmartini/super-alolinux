@@ -1,0 +1,12 @@
+# Asterisk de teste com dois ramais (1001 e 1002).
+# network_mode: host evita problemas de NAT no RTP.
+services:
+  asterisk:
+    build: ./asterisk
+    container_name: alolinux-asterisk
+    network_mode: host
+    restart: "no"
+    volumes:
+      - ./asterisk/pjsip.conf:/etc/asterisk/pjsip.conf:ro
+      - ./asterisk/extensions.conf:/etc/asterisk/extensions.conf:ro
+      - ./asterisk/rtp.conf:/etc/asterisk/rtp.conf:ro
