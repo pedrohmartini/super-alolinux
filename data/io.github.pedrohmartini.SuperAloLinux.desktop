@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Super AloLinux
+GenericName=Telefone SIP
+Comment=Softphone SIP para FreePBX
+Exec=super-alolinux
+Icon=call-start
+Terminal=false
+Categories=Network;Telephony;
+Keywords=sip;voip;telefone;freepbx;ramal;
+StartupNotify=true

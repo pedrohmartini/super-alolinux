@@ -81,8 +81,8 @@ Base testável fora da janela (`alolinux-core`): `Backend` (thread dona da sess�
 - [x] Avisos curtos na própria janela (encerrada com duração, recusada, perdida, não completada, erros)
 - [x] Fechar a janela durante uma chamada desliga a chamada e encerra o programa sem deixar processo
 - [x] Teste de fumaça automático da interface (`scripts/ui-smoke.sh`): Xvfb + D-Bus privado + `xdotool`, contra o Asterisk de teste. Cobre discar, DTMF, mudo, desligar, atender, recusar e fechar em chamada, com capturas de tela
-- [ ] **Notificação do desktop** de chamada recebida: o código envia (`gio::Notification` com botões Atender/Recusar), mas **não foi verificada** (o teste usa um D-Bus privado, sem o serviço de notificações do GNOME)
-- [ ] Teste no **Wayland do GNOME** (só foi testado em X11 virtual)
+- [x] **Notificação do desktop** de chamada recebida, com botões Atender/Recusar (`gio::Notification`). **Verificada no GNOME/Wayland em 2026-11-28**, atendendo pela notificação. Requisito: o GNOME só mostra notificações de apps com um `.desktop` de mesmo id (`io.github.pedrohmartini.SuperAloLinux`); sem ele, a notificação é descartada em silêncio. O arquivo está em `data/`; para desenvolvimento, `scripts/dev-desktop.sh install|remove` instala uma cópia oculta (`NoDisplay=true`) em `~/.local/share/applications`. A instalação definitiva é da Fase 7
+- [x] Teste no **Wayland do GNOME** (sessão real do usuário, 2026-11-28): janela, chamada recebida e notificação funcionaram. Ainda não verificado de ouvido: o áudio da chamada pela janela (só o eco 600 pela CLI foi ouvido)
 - [ ] Toque de chamada (som) para chamadas recebidas
 - [ ] Janela de configurações: conta, codecs, dispositivos de áudio, eco/ruído
 - [ ] Senha no keyring do sistema (hoje: `ALOLINUX_PASSWORD` ou `config.toml`)
