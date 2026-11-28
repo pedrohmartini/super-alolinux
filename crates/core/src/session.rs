@@ -1,0 +1,141 @@
+//! Sessão SIP: um endpoint pjsua + uma conta registrada. É a API usada pela CLI e pela GUI.
+
+use crate::config::{Config, ConfigError, Transport};
+use pjsua::{AccountConfig, AudioDevice, CallId, CallStats, Endpoint, EndpointConfig, Event};
+use std::fmt;
+use std::sync::mpsc::Receiver;
+
+#[derive(Debug)]
+pub enum SessionError {
+    Config(ConfigError),
+    Sip(pjsua::Error),
+}
+
+impl fmt::Display for SessionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SessionError::Config(e) => e.fmt(f),
+            SessionError::Sip(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for SessionError {}
+
+impl From<ConfigError> for SessionError {
+    fn from(e: ConfigError) -> Self {
+        SessionError::Config(e)
+    }
+}
+
+impl From<pjsua::Error> for SessionError {
+    fn from(e: pjsua::Error) -> Self {
+        SessionError::Sip(e)
+    }
+}
+
+/// Opções de execução que não fazem parte da configuração do usuário.
+#[derive(Debug, Clone, Default)]
+pub struct SessionOptions {
+    pub log_level: u32,
+    /// Sem placa de som (testes).
+    pub null_audio: bool,
+}
+
+fn map_transport(t: Transport) -> pjsua::Transport {
+    match t {
+        Transport::Udp => pjsua::Transport::Udp,
+        Transport::Tcp => pjsua::Transport::Tcp,
+    }
+}
+
+pub struct Session {
+    // Ordem importa: a conta é removida pelo Drop do endpoint, que deve ser o último.
+    endpoint: Endpoint,
+    acc_id: pjsua::AccountId,
+    config: Config,
+}
+
+impl Session {
+    pub fn start(
+        config: Config,
+        opts: SessionOptions,
+    ) -> Result<(Session, Receiver<Event>), SessionError> {
+        let password = config.password()?;
+        let ep_cfg = EndpointConfig {
+            transport: map_transport(config.account.transport),
+            local_port: config.network.local_port,
+            codecs: config.codecs.clone(),
+            capture_device: config.audio.capture_device.clone(),
+            playback_device: config.audio.playback_device.clone(),
+            null_audio: opts.null_audio,
+            // Em testes sem áudio real, mantém o RTP fluindo mesmo em silêncio.
+            no_vad: opts.null_audio,
+            echo_tail_ms: config.audio.echo_tail_ms,
+            log_level: opts.log_level,
+            ..Default::default()
+        };
+        let (endpoint, rx) = Endpoint::new(ep_cfg)?;
+
+        let mut acc = AccountConfig::new(
+            config.account.username.clone(),
+            password,
+            config.account.server.clone(),
+        );
+        acc.display_name = config.account.display_name.clone();
+        acc.transport = map_transport(config.account.transport);
+        acc.keepalive_secs = config.network.keepalive_secs;
+        let acc_id = endpoint.add_account(&acc)?;
+
+        Ok((
+            Session {
+                endpoint,
+                acc_id,
+                config,
+            },
+            rx,
+        ))
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    pub fn account_id(&self) -> pjsua::AccountId {
+        self.acc_id
+    }
+
+    /// Disca para um ramal/número (ou URI SIP completa).
+    pub fn call(&self, target: &str) -> Result<CallId, SessionError> {
+        let uri = self.config.dial_uri(target)?;
+        Ok(self.endpoint.make_call(self.acc_id, &uri)?)
+    }
+
+    pub fn answer(&self, call_id: CallId) -> Result<(), SessionError> {
+        Ok(self.endpoint.answer(call_id, 200)?)
+    }
+
+    pub fn reject(&self, call_id: CallId) -> Result<(), SessionError> {
+        Ok(self.endpoint.answer(call_id, 603)?)
+    }
+
+    pub fn hangup(&self, call_id: CallId) -> Result<(), SessionError> {
+        Ok(self.endpoint.hangup(call_id)?)
+    }
+
+    pub fn send_dtmf(&self, call_id: CallId, digits: &str) -> Result<(), SessionError> {
+        Ok(self.endpoint.send_dtmf(call_id, digits)?)
+    }
+
+    pub fn set_muted(&self, muted: bool) -> Result<(), SessionError> {
+        Ok(self.endpoint.set_mic_muted(muted)?)
+    }
+
+    pub fn stats(&self, call_id: CallId) -> Option<CallStats> {
+        self.endpoint.call_stats(call_id)
+    }
+
+    pub fn audio_devices(&self) -> Result<Vec<AudioDevice>, SessionError> {
+        Ok(self.endpoint.audio_devices()?)
+    }
+}

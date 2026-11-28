@@ -3,9 +3,12 @@ name = "alolinux-core"
 description = "Super AloLinux: softphone SIP para FreePBX"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
 [dependencies]
 pjsua.workspace = true
+serde = { version = "1.0.229", features = ["derive"] }
+toml = "1.0.7"

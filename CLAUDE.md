@@ -32,8 +32,8 @@ super-alolinux/
 
 ## Regras de arquitetura
 
-- **Threads e callbacks do PJSIP:** os callbacks (`on_incoming_call`, `on_reg_state`, `on_call_state`, `on_call_media_state`) rodam em threads do PJSIP. Eles **só enviam eventos para um canal** (`mpsc`) e nunca tocam na UI nem bloqueiam. Toda thread Rust que chama o pjsua deve ser registrada com `pj_thread_register`.
-- Os comandos (discar, atender, desligar, DTMF, mute) vão da UI/CLI para uma **thread dedicada** que chama o pjsua.
+- **Threads e callbacks do PJSIP:** os callbacks (`on_incoming_call`, `on_reg_state2`, `on_call_state`, `on_call_media_state`, `on_dtmf_digit2`) rodam em threads do PJSIP. Eles **só enviam eventos para um canal** (`mpsc`) e nunca tocam na UI nem bloqueiam. A API do pjsua é thread-safe: cada método do `Endpoint` registra a thread chamadora (`pj_thread_register`) se preciso, então não há thread dedicada de comandos. Só pode existir um `Endpoint` por processo.
+- `alolinux-core` (`Session`) é a API que CLI e GTK usam; eles não falam com `pjsua-sys`.
 - Todo `unsafe` fica em `pjsua-sys`/`pjsua`. `core`, `cli` e `ui` usam só a API segura.
 - Senhas de ramal **nunca** vão para logs, commits ou arquivos de exemplo. Config de exemplo usa valores fictícios; credenciais reais ficam fora do git (usar o keyring do sistema quando chegar a fase de GUI).
 
@@ -44,7 +44,9 @@ cargo build                      # o primeiro build compila o pjproject (demorad
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
-docker compose -f docker/docker-compose.yml up -d   # Asterisk de teste
+docker compose -f docker/docker-compose.yml up -d --build   # Asterisk de teste
+cargo test -p alolinux-cli --test e2e -- --ignored --test-threads=1   # e2e (exige o Asterisk acima)
+scripts/test-distros.sh   # build limpo em Ubuntu 24.04/26.04 e Debian testing (~6 min)
 ```
 
 Dependências de sistema (Debian/Ubuntu): `build-essential pkg-config libclang-dev libopus-dev libssl-dev libasound2-dev uuid-dev libgtk-4-dev`. SRTP e Speex vêm embutidos no pjproject.
@@ -54,7 +56,7 @@ Dependências de sistema (Debian/Ubuntu): `build-essential pkg-config libclang-d
 - `cargo fmt` e `clippy` limpos antes de cada commit.
 - Commits pequenos, uma etapa do roteiro por vez.
 - Nunca fazer `git push` sem o usuário pedir.
-- Edição Rust 2021 (compatível com o rustc dos repositórios do Ubuntu 24.04).
-- O pacote `asterisk` não existe no Debian 12/13; a imagem de teste usa `ubuntu:24.04` (Asterisk 20.6, sem codec Opus). Opus é testado contra o FreePBX real.
+- Rust mínimo **1.85** (`rust-version` no workspace; exigido por `toml` e dependências). O `rustc` dos repositórios do Ubuntu 24.04 é mais antigo: instalar o Rust pelo rustup. Edição 2021.
+- O pacote `asterisk` não existe no Debian 12/13; a imagem de teste usa `ubuntu:24.04` (Asterisk 20.6; Opus passa direto entre ramais, sem transcodificar). Ainda falta validar contra o FreePBX real.
 - Testar contra o Asterisk de teste antes de dizer que uma etapa de chamada funciona; se não foi possível testar, dizer isso explicitamente.
 - RTP no Docker: usar `network_mode: host` (ou o range 10000-20000/udp) para evitar problemas de NAT.

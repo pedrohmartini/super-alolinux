@@ -12,7 +12,22 @@ sudo apt install build-essential pkg-config libclang-dev libopus-dev \
   libssl-dev libasound2-dev uuid-dev libgtk-4-dev
 ```
 
-Rust estável (edição 2021). O primeiro `cargo build` compila o pjproject.
+Rust 1.85 ou mais novo, instalado pelo [rustup](https://rustup.rs) (o `rustc` do Ubuntu 24.04 é antigo demais). O primeiro `cargo build` compila o pjproject.
+
+## Uso (linha de comando)
+
+```bash
+cargo build --release
+mkdir -p ~/.config/super-alolinux
+./target/release/alolinux config-example > ~/.config/super-alolinux/config.toml
+chmod 600 ~/.config/super-alolinux/config.toml    # edite servidor e ramal
+export ALOLINUX_PASSWORD='senha-do-ramal'          # ou use account.password
+./target/release/alolinux devices                  # lista dispositivos de áudio
+./target/release/alolinux run                      # console interativo (digite `ajuda`)
+```
+
+Comandos do console: `ligar <destino>`, `atender`, `recusar`, `desligar`, `dtmf <dígitos>`, `mudo`/`voz`, `stats`, `dispositivos`, `sair`.
+Em `[audio]` do `config.toml`, escolha o dispositivo ALSA: `plughw:CARD=...` fala direto com o hardware; `pulse`/`pipewire`/`default` passam pelo servidor de som.
 
 ## Servidor de teste
 

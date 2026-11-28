@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build limpo e testes do pjsua-sys em containers das plataformas-alvo.
+# Build limpo e testes (sem os e2e, que exigem o Asterisk) do workspace em containers das plataformas-alvo.
 # Uso: scripts/test-distros.sh [imagem...]   (padrão: ubuntu:24.04 ubuntu:26.04 debian:testing)
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -16,7 +16,7 @@ for img in "${images[@]}"; do
       curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal >/dev/null 2>&1
       . "$HOME/.cargo/env"
       mkdir /work && tar -xf - -C /work && cd /work
-      rc=0; cargo test -p pjsua-sys > /tmp/out.log 2>&1 || rc=$?
+      rc=0; cargo test --workspace > /tmp/out.log 2>&1 || rc=$?
       grep -E "^error|test result|panicked|checksum" /tmp/out.log || tail -20 /tmp/out.log
       exit $rc
     '; then echo "--- $img: concluído"; else echo "--- $img: FALHOU"; fail=1; fi

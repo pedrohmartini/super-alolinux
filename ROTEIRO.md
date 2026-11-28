@@ -8,7 +8,7 @@ Marque `[x]` ao concluir. Cada fase termina com algo executável e testado.
 - [x] Workspace Cargo (`pjsua-sys`, `pjsua`, `core`, `cli`; `ui` entra na fase 4)
 - [x] `LICENSE` (GPL-2.0-or-later) e `README.md`
 - [x] CI local básico: `fmt`, `clippy`, `test`
-- [x] Asterisk de teste em Docker (`docker/`), ramais 1001 e 1002, codecs ulaw/alaw/g722 (Opus não vem no Asterisk do Ubuntu; testar no FreePBX real), `network_mode: host`
+- [x] Asterisk de teste em Docker (`docker/`), ramais 1001 e 1002, codecs ulaw/alaw/g722/opus (Opus só em passagem direta, sem transcodificar), `network_mode: host`
 
 ## Fase 1 — PJSIP via FFI
 
@@ -20,16 +20,25 @@ Marque `[x]` ao concluir. Cada fase termina com algo executável e testado.
 
 ## Fase 2 — Registro e chamadas (CLI)
 
-- [ ] Wrapper seguro `pjsua`: `Endpoint`, `Account`, `Call`, `Drop` correto
-- [ ] Registro de thread (`pj_thread_register`) e canal de eventos dos callbacks
-- [ ] Registro no servidor com digest auth, refresh e estado (`Registered`/`Failed`)
-- [ ] Config em TOML (servidor, ramal, transporte, codecs, dispositivo de áudio); senha fora do git
-- [ ] Discar, receber, atender, recusar, desligar (INVITE/CANCEL/BYE)
-- [ ] G.711 (PCMU/PCMA), depois Opus e G.722; prioridade de codecs configurável
-- [ ] DTMF (RFC 4733) e mute
-- [ ] **Áudio:** listar dispositivos; escolher o dispositivo ALSA de entrada/saída (`hw:`/`plughw:` direto ou `default`/`pulse`/`pipewire` via servidor de som)
-- [ ] Teste de chamada 1001 ↔ 1002 contra o Asterisk, com áudio nos dois sentidos
-- [ ] Testes unitários do que for lógica Rust (config, máquina de estados)
+- [x] Wrapper seguro `pjsua`: `Endpoint`, contas, chamadas, `Drop` correto (um único `Endpoint` por processo)
+- [x] Registro de thread (`pj_thread_register`, automático em cada chamada da API) e canal de eventos dos callbacks
+- [x] Registro no servidor com digest auth, refresh e estado (`Registered`/`Failed`)
+- [x] Config em TOML (servidor, ramal, transporte, codecs, dispositivo de áudio); senha fora do git (`ALOLINUX_PASSWORD` ou arquivo, com aviso de permissão)
+- [x] Discar, receber, atender, recusar, desligar (INVITE/CANCEL/BYE)
+- [x] G.711 (PCMU/PCMA), G.722 e Opus; prioridade de codecs configurável (codec negociado conferido em teste para cada um)
+- [x] DTMF (RFC 4733) e mute
+- [x] **Áudio:** listar dispositivos (`alolinux devices`); escolher o dispositivo ALSA de entrada/saída (`hw:`/`plughw:` direto ou `default`/`pulse`/`pipewire` via servidor de som)
+- [x] Teste de chamada 1001 ↔ 1002 contra o Asterisk, com RTP nos dois sentidos (ver nota abaixo)
+- [x] Testes unitários da lógica Rust (config, URIs, resolução de dispositivos, validação de DTMF, mapeamento de estados)
+
+Rodar os testes de ponta a ponta:
+
+```bash
+docker compose -f docker/docker-compose.yml up -d --build
+cargo test -p alolinux-cli --test e2e -- --ignored --test-threads=1
+```
+
+**Nota sobre o que o e2e prova e o que não prova:** os testes usam **áudio nulo** (sem placa de som) e conferem pacotes RTP, codec negociado, DTMF recebido e códigos de saída. Eles **não** provam que o áudio sai no alto-falante nem que o microfone é captado, e a escolha de dispositivo ALSA só foi testada até o `set_snd_dev` (sem abrir o hardware). A verificação com microfone/fone reais é manual e fica para a Fase 3.
 
 ## Fase 3 — Qualidade de áudio
 

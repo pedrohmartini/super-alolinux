@@ -3,6 +3,7 @@ name = "pjsua-sys"
 description = "Bindings FFI brutos para o PJSIP (pjsua), compilado do código-fonte"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true

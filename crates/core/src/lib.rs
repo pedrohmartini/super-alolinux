@@ -1,14 +1,7 @@
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
-}
+//! Lógica do Super AloLinux independente de interface: configuração e sessão SIP.
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+pub mod config;
+pub mod session;
 
-    #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
-    }
-}
+pub use config::{Config, ConfigError};
+pub use session::{Session, SessionError, SessionOptions};

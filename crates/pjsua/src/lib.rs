@@ -1,14 +1,663 @@
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
+//! Wrapper seguro sobre o PJSIP (`pjsua`).
+//!
+//! - Só pode existir **um** [`Endpoint`] por processo (o pjsua tem estado global).
+//! - Os callbacks do PJSIP rodam em threads dele e só **enviam [`Event`]s** por um canal.
+//! - A API do pjsua é thread-safe; cada thread Rust que a chama é registrada automaticamente.
+
+mod error;
+mod event;
+mod pjstr;
+
+pub use error::{Error, Result};
+pub use event::{AccountId, CallId, CallState, Event};
+
+use error::check;
+use pjstr::{from_pj, to_pj};
+use pjsua_sys as sys;
+use std::cell::UnsafeCell;
+use std::ffi::{c_char, c_long, CString};
+use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Mutex;
+
+static TX: Mutex<Option<Sender<Event>>> = Mutex::new(None);
+static IN_USE: AtomicBool = AtomicBool::new(false);
+
+fn emit(ev: Event) {
+    if let Ok(guard) = TX.lock() {
+        if let Some(tx) = guard.as_ref() {
+            let _ = tx.send(ev);
+        }
+    }
+}
+
+/// Registra a thread atual no PJSIP (obrigatório para threads não criadas por ele).
+fn register_current_thread() {
+    thread_local! {
+        static DESC: UnsafeCell<sys::pj_thread_desc> = const { UnsafeCell::new([0; 64]) };
+    }
+    // SAFETY: só é chamada depois de pjsua_create (pj_init feito); o descritor é
+    // thread-local e vive tanto quanto a thread, como o PJSIP exige.
+    unsafe {
+        if sys::pj_thread_is_registered() != 0 {
+            return;
+        }
+        DESC.with(|d| {
+            let mut th: *mut sys::pj_thread_t = ptr::null_mut();
+            sys::pj_thread_register(c"alolinux".as_ptr(), d.get() as *mut c_long, &mut th);
+        });
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Transport {
+    #[default]
+    Udp,
+    Tcp,
+}
+
+impl Transport {
+    fn raw(self) -> sys::pjsip_transport_type_e {
+        match self {
+            Transport::Udp => sys::pjsip_transport_type_e_PJSIP_TRANSPORT_UDP,
+            Transport::Tcp => sys::pjsip_transport_type_e_PJSIP_TRANSPORT_TCP,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct EndpointConfig {
+    pub transport: Transport,
+    /// Porta SIP local (0 = porta efêmera).
+    pub local_port: u16,
+    /// Ordem de preferência dos codecs (ex.: `["opus", "G722", "PCMA", "PCMU"]`).
+    /// Os codecs não listados ficam desabilitados. Vazio = padrão do PJSIP.
+    pub codecs: Vec<String>,
+    /// Dispositivo de captura: id numérico ou parte do nome (veja [`Endpoint::audio_devices`]).
+    pub capture_device: Option<String>,
+    pub playback_device: Option<String>,
+    /// Usa dispositivo de áudio nulo (sem placa de som): útil em testes e servidores.
+    pub null_audio: bool,
+    /// Desliga a detecção de voz (envia RTP continuamente, mesmo em silêncio).
+    pub no_vad: bool,
+    /// Tamanho do cancelador de eco em ms (`None` = padrão do PJSIP; `Some(0)` = desligado).
+    pub echo_tail_ms: Option<u32>,
+    /// 0..=5 (1 = só erros). Os logs vão para o stdout do processo.
+    pub log_level: u32,
+    pub user_agent: String,
+}
+
+impl Default for EndpointConfig {
+    fn default() -> Self {
+        EndpointConfig {
+            transport: Transport::Udp,
+            local_port: 0,
+            codecs: Vec::new(),
+            capture_device: None,
+            playback_device: None,
+            null_audio: false,
+            no_vad: false,
+            echo_tail_ms: None,
+            log_level: 1,
+            user_agent: concat!("SuperAloLinux/", env!("CARGO_PKG_VERSION")).to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct AccountConfig {
+    pub username: String,
+    pub password: String,
+    /// Servidor: `host` ou `host:porta`.
+    pub server: String,
+    pub display_name: Option<String>,
+    pub transport: Transport,
+    /// Validade do registro, em segundos.
+    pub reg_timeout_secs: u32,
+    /// Intervalo do keep-alive (NAT), em segundos (0 = desligado).
+    pub keepalive_secs: u32,
+}
+
+impl AccountConfig {
+    pub fn new(
+        username: impl Into<String>,
+        password: impl Into<String>,
+        server: impl Into<String>,
+    ) -> Self {
+        AccountConfig {
+            username: username.into(),
+            password: password.into(),
+            server: server.into(),
+            display_name: None,
+            transport: Transport::Udp,
+            reg_timeout_secs: 300,
+            keepalive_secs: 15,
+        }
+    }
+
+    fn id_uri(&self) -> String {
+        let uri = format!("sip:{}@{}", self.username, self.server);
+        match &self.display_name {
+            Some(name) if !name.is_empty() => {
+                format!("\"{}\" <{uri}>", name.replace(['"', '\\'], ""))
+            }
+            _ => format!("<{uri}>"),
+        }
+    }
+
+    fn reg_uri(&self) -> String {
+        match self.transport {
+            Transport::Udp => format!("sip:{}", self.server),
+            Transport::Tcp => format!("sip:{};transport=tcp", self.server),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioDevice {
+    pub id: i32,
+    pub name: String,
+    pub driver: String,
+    pub inputs: u32,
+    pub outputs: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CallStats {
+    pub rx_packets: u32,
+    pub tx_packets: u32,
+    pub rx_lost: i32,
+    /// Codec negociado, ex.: `opus/48000`, `PCMU/8000`.
+    pub codec: Option<String>,
+}
+
+/// Dono do estado global do pjsua. Ao sair de escopo, destrói o pjsua.
+pub struct Endpoint {
+    _priv: (),
+}
+
+impl Endpoint {
+    /// Cria, inicializa e inicia o pjsua. Retorna também o canal de eventos.
+    pub fn new(cfg: EndpointConfig) -> Result<(Endpoint, Receiver<Event>)> {
+        if IN_USE.swap(true, Ordering::SeqCst) {
+            return Err(Error::msg("criar endpoint", "já existe um Endpoint ativo"));
+        }
+        let (tx, rx) = channel();
+        *TX.lock().unwrap() = Some(tx);
+
+        // SAFETY: sequência de inicialização documentada do pjsua; ver `init`.
+        let result = unsafe { init(&cfg) };
+        match result {
+            Ok(()) => Ok((Endpoint { _priv: () }, rx)),
+            Err(e) => {
+                *TX.lock().unwrap() = None;
+                IN_USE.store(false, Ordering::SeqCst);
+                Err(e)
+            }
+        }
+    }
+
+    /// Versão do PJSIP linkado.
+    pub fn pjsip_version() -> String {
+        // SAFETY: retorna string estática.
+        unsafe { std::ffi::CStr::from_ptr(sys::pj_get_version()) }
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    pub fn add_account(&self, cfg: &AccountConfig) -> Result<AccountId> {
+        register_current_thread();
+        let id = cfg.id_uri();
+        let reg = cfg.reg_uri();
+        // SAFETY: as strings (`id`, `reg`, cfg.*) vivem até o fim da chamada, e o pjsua copia a config.
+        unsafe {
+            let mut acc: sys::pjsua_acc_config = std::mem::zeroed();
+            sys::pjsua_acc_config_default(&mut acc);
+            acc.id = to_pj(&id);
+            acc.reg_uri = to_pj(&reg);
+            acc.reg_timeout = cfg.reg_timeout_secs;
+            acc.ka_interval = cfg.keepalive_secs;
+            acc.cred_count = 1;
+            let cred = &mut acc.cred_info[0];
+            cred.realm = to_pj("*");
+            cred.scheme = to_pj("digest");
+            cred.username = to_pj(&cfg.username);
+            cred.data_type = sys::pjsip_cred_data_type_PJSIP_CRED_DATA_PLAIN_PASSWD as i32;
+            cred.data = to_pj(&cfg.password);
+
+            let mut acc_id: sys::pjsua_acc_id = -1;
+            check(sys::pjsua_acc_add(&acc, 1, &mut acc_id), "registrar conta")?;
+            Ok(acc_id)
+        }
+    }
+
+    pub fn remove_account(&self, acc_id: AccountId) -> Result<()> {
+        register_current_thread();
+        // SAFETY: chamada simples com id.
+        check(unsafe { sys::pjsua_acc_del(acc_id) }, "remover conta")
+    }
+
+    pub fn make_call(&self, acc_id: AccountId, uri: &str) -> Result<CallId> {
+        register_current_thread();
+        let c = CString::new(uri).map_err(|_| Error::msg("discar", "URI contém NUL"))?;
+        // SAFETY: `c` termina em NUL; `uri` vive durante a chamada.
+        unsafe {
+            check(sys::pjsua_verify_sip_url(c.as_ptr()), "URI SIP inválida")?;
+            let dst = to_pj(uri);
+            let mut call_id: sys::pjsua_call_id = -1;
+            check(
+                sys::pjsua_call_make_call(
+                    acc_id,
+                    &dst,
+                    ptr::null(),
+                    ptr::null_mut(),
+                    ptr::null(),
+                    &mut call_id,
+                ),
+                "discar",
+            )?;
+            Ok(call_id)
+        }
+    }
+
+    /// Atende (200) ou responde com outro código (ex.: 486 ocupado, 603 recusar).
+    pub fn answer(&self, call_id: CallId, code: u16) -> Result<()> {
+        register_current_thread();
+        // SAFETY: ponteiros opcionais nulos são permitidos.
+        check(
+            unsafe { sys::pjsua_call_answer(call_id, code as u32, ptr::null(), ptr::null()) },
+            "atender",
+        )
+    }
+
+    pub fn hangup(&self, call_id: CallId) -> Result<()> {
+        register_current_thread();
+        // SAFETY: código 0 = padrão do pjsua.
+        check(
+            unsafe { sys::pjsua_call_hangup(call_id, 0, ptr::null(), ptr::null()) },
+            "desligar",
+        )
+    }
+
+    pub fn hangup_all(&self) {
+        register_current_thread();
+        // SAFETY: sem argumentos.
+        unsafe { sys::pjsua_call_hangup_all() }
+    }
+
+    /// Envia dígitos DTMF (`0-9 * # A-D`) por RFC 4733.
+    pub fn send_dtmf(&self, call_id: CallId, digits: &str) -> Result<()> {
+        register_current_thread();
+        if !valid_dtmf(digits) {
+            return Err(Error::msg("DTMF", "dígitos inválidos (use 0-9 * # A-D)"));
+        }
+        let d = to_pj(digits);
+        // SAFETY: `digits` vive durante a chamada.
+        check(unsafe { sys::pjsua_call_dial_dtmf(call_id, &d) }, "DTMF")
+    }
+
+    /// Silencia/reativa o microfone (afeta todas as chamadas).
+    pub fn set_mic_muted(&self, muted: bool) -> Result<()> {
+        register_current_thread();
+        // SAFETY: o slot 0 é sempre o dispositivo de som do conference bridge.
+        check(
+            unsafe { sys::pjsua_conf_adjust_rx_level(0, if muted { 0.0 } else { 1.0 }) },
+            "mute",
+        )
+    }
+
+    pub fn call_stats(&self, call_id: CallId) -> Option<CallStats> {
+        register_current_thread();
+        // SAFETY: struct zerada é um valor válido para a função preencher.
+        unsafe {
+            let mut st: sys::pjsua_stream_stat = std::mem::zeroed();
+            if sys::pjsua_call_get_stream_stat(call_id, 0, &mut st) != 0 {
+                return None;
+            }
+            let mut si: sys::pjsua_stream_info = std::mem::zeroed();
+            let codec = (sys::pjsua_call_get_stream_info(call_id, 0, &mut si) == 0
+                && si.type_ == sys::pjmedia_type_PJMEDIA_TYPE_AUDIO)
+                .then(|| {
+                    let f = &si.info.aud.fmt;
+                    format!("{}/{}", from_pj(&f.encoding_name), f.clock_rate)
+                });
+            Some(CallStats {
+                rx_packets: st.rtcp.rx.pkt,
+                tx_packets: st.rtcp.tx.pkt,
+                rx_lost: st.rtcp.rx.loss as i32,
+                codec,
+            })
+        }
+    }
+
+    pub fn audio_devices(&self) -> Result<Vec<AudioDevice>> {
+        register_current_thread();
+        // SAFETY: o array tem `count` posições; o pjsua atualiza `count` com o total real.
+        unsafe { enum_audio_devices() }
+    }
+
+    /// Define os dispositivos usados em chamadas, sem abrir o áudio imediatamente.
+    pub fn set_audio_devices(&self, capture: Option<&str>, playback: Option<&str>) -> Result<()> {
+        register_current_thread();
+        // SAFETY: ver `apply_audio_devices`.
+        unsafe { apply_audio_devices(capture, playback) }
+    }
+}
+
+impl Drop for Endpoint {
+    fn drop(&mut self) {
+        register_current_thread();
+        // SAFETY: único dono do estado global; nenhuma outra chamada acontece depois.
+        unsafe {
+            sys::pjsua_destroy();
+        }
+        *TX.lock().unwrap() = None;
+        IN_USE.store(false, Ordering::SeqCst);
+    }
+}
+
+fn valid_dtmf(digits: &str) -> bool {
+    !digits.is_empty()
+        && digits
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '*' | '#' | 'A'..='D' | 'a'..='d'))
+}
+
+unsafe fn enum_audio_devices() -> Result<Vec<AudioDevice>> {
+    let mut infos: Vec<sys::pjmedia_aud_dev_info> = (0..64).map(|_| std::mem::zeroed()).collect();
+    let mut count: u32 = infos.len() as u32;
+    check(
+        sys::pjsua_enum_aud_devs(infos.as_mut_ptr(), &mut count),
+        "listar dispositivos de áudio",
+    )?;
+    let cstr = |a: &[c_char]| {
+        std::ffi::CStr::from_ptr(a.as_ptr())
+            .to_string_lossy()
+            .into_owned()
+    };
+    Ok(infos[..count as usize]
+        .iter()
+        .map(|i| AudioDevice {
+            id: i.id,
+            name: cstr(&i.name),
+            driver: cstr(&i.driver),
+            inputs: i.input_count,
+            outputs: i.output_count,
+        })
+        .collect())
+}
+
+/// Escolhe um dispositivo por id numérico, nome exato ou trecho do nome.
+fn resolve_device(devs: &[AudioDevice], spec: &str, input: bool) -> Result<i32> {
+    let usable = |d: &&AudioDevice| if input { d.inputs > 0 } else { d.outputs > 0 };
+    let kind = if input { "captura" } else { "reprodução" };
+    if let Ok(id) = spec.parse::<i32>() {
+        return devs
+            .iter()
+            .filter(usable)
+            .find(|d| d.id == id)
+            .map(|d| d.id)
+            .ok_or_else(|| Error::msg("áudio", format!("dispositivo de {kind} {id} não existe")));
+    }
+    if let Some(d) = devs.iter().filter(usable).find(|d| d.name == spec) {
+        return Ok(d.id);
+    }
+    let needle = spec.to_lowercase();
+    let matches: Vec<_> = devs
+        .iter()
+        .filter(usable)
+        .filter(|d| d.name.to_lowercase().contains(&needle))
+        .collect();
+    match matches.as_slice() {
+        [d] => Ok(d.id),
+        [] => Err(Error::msg(
+            "áudio",
+            format!("nenhum dispositivo de {kind} corresponde a \"{spec}\""),
+        )),
+        many => Err(Error::msg(
+            "áudio",
+            format!(
+                "\"{spec}\" é ambíguo para {kind}: {}",
+                many.iter()
+                    .map(|d| d.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        )),
+    }
+}
+
+unsafe fn apply_audio_devices(capture: Option<&str>, playback: Option<&str>) -> Result<()> {
+    if capture.is_none() && playback.is_none() {
+        return Ok(());
+    }
+    let devs = enum_audio_devices()?;
+    let mut prm: sys::pjsua_snd_dev_param = std::mem::zeroed();
+    sys::pjsua_snd_dev_param_default(&mut prm);
+    if let Some(c) = capture {
+        prm.capture_dev = resolve_device(&devs, c, true)?;
+    }
+    if let Some(p) = playback {
+        prm.playback_dev = resolve_device(&devs, p, false)?;
+    }
+    prm.mode = sys::pjsua_snd_dev_mode_PJSUA_SND_DEV_NO_IMMEDIATE_OPEN;
+    check(
+        sys::pjsua_set_snd_dev2(&prm),
+        "definir dispositivos de áudio",
+    )
+}
+
+unsafe fn apply_codecs(codecs: &[String]) -> Result<()> {
+    if codecs.is_empty() {
+        return Ok(());
+    }
+    let mut infos: Vec<sys::pjsua_codec_info> = (0..64).map(|_| std::mem::zeroed()).collect();
+    let mut count: u32 = infos.len() as u32;
+    check(
+        sys::pjsua_enum_codecs(infos.as_mut_ptr(), &mut count),
+        "listar codecs",
+    )?;
+    for i in &infos[..count as usize] {
+        sys::pjsua_codec_set_priority(&i.codec_id, 0);
+    }
+    for (n, name) in codecs.iter().enumerate() {
+        let id = to_pj(name);
+        let prio = 255u32.saturating_sub(n as u32).max(1) as u8;
+        check(
+            sys::pjsua_codec_set_priority(&id, prio),
+            &format!("codec \"{name}\""),
+        )?;
+    }
+    Ok(())
+}
+
+unsafe fn init(cfg: &EndpointConfig) -> Result<()> {
+    // Antes do create: senão os logs de inicialização (nível 4) vazam mesmo com log_level baixo.
+    sys::pj_log_set_level(cfg.log_level as _);
+    check(sys::pjsua_create(), "pjsua_create")?;
+    let r = init_inner(cfg);
+    if r.is_err() {
+        sys::pjsua_destroy();
+    }
+    r
+}
+
+unsafe fn init_inner(cfg: &EndpointConfig) -> Result<()> {
+    let mut ua: sys::pjsua_config = std::mem::zeroed();
+    sys::pjsua_config_default(&mut ua);
+    ua.max_calls = 4;
+    let user_agent = cfg.user_agent.clone();
+    ua.user_agent = to_pj(&user_agent);
+    ua.cb.on_reg_state2 = Some(on_reg_state2);
+    ua.cb.on_incoming_call = Some(on_incoming_call);
+    ua.cb.on_call_state = Some(on_call_state);
+    ua.cb.on_call_media_state = Some(on_call_media_state);
+    ua.cb.on_dtmf_digit2 = Some(on_dtmf_digit2);
+
+    let mut log: sys::pjsua_logging_config = std::mem::zeroed();
+    sys::pjsua_logging_config_default(&mut log);
+    log.level = cfg.log_level;
+    log.console_level = cfg.log_level;
+    log.msg_logging = (cfg.log_level >= 5) as _;
+
+    let mut media: sys::pjsua_media_config = std::mem::zeroed();
+    sys::pjsua_media_config_default(&mut media);
+    media.no_vad = cfg.no_vad as _;
+    if let Some(tail) = cfg.echo_tail_ms {
+        media.ec_tail_len = tail;
+    }
+
+    check(sys::pjsua_init(&ua, &log, &media), "pjsua_init")?;
+
+    let mut tcfg: sys::pjsua_transport_config = std::mem::zeroed();
+    sys::pjsua_transport_config_default(&mut tcfg);
+    tcfg.port = cfg.local_port as _;
+    let mut tid: sys::pjsua_transport_id = -1;
+    check(
+        sys::pjsua_transport_create(cfg.transport.raw(), &tcfg, &mut tid),
+        "criar transporte",
+    )?;
+
+    check(sys::pjsua_start(), "pjsua_start")?;
+
+    apply_codecs(&cfg.codecs)?;
+    if cfg.null_audio {
+        check(sys::pjsua_set_null_snd_dev(), "áudio nulo")?;
+    } else {
+        apply_audio_devices(
+            cfg.capture_device.as_deref(),
+            cfg.playback_device.as_deref(),
+        )?;
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Callbacks (rodam em threads do PJSIP: só enviam eventos, nunca bloqueiam).
+// ---------------------------------------------------------------------------
+
+unsafe extern "C" fn on_reg_state2(acc_id: sys::pjsua_acc_id, info: *mut sys::pjsua_reg_info) {
+    if info.is_null() || (*info).cbparam.is_null() {
+        return;
+    }
+    let cb = &*(*info).cbparam;
+    let ok = cb.status == 0 && (200..300).contains(&cb.code);
+    emit(Event::Registration {
+        acc_id,
+        code: cb.code as u16,
+        reason: from_pj(&cb.reason),
+        registered: ok && cb.is_unreg == 0 && cb.expiration > 0,
+    });
+}
+
+unsafe fn call_info(call_id: sys::pjsua_call_id) -> Option<sys::pjsua_call_info> {
+    let mut ci: sys::pjsua_call_info = std::mem::zeroed();
+    (sys::pjsua_call_get_info(call_id, &mut ci) == 0).then_some(ci)
+}
+
+unsafe extern "C" fn on_incoming_call(
+    acc_id: sys::pjsua_acc_id,
+    call_id: sys::pjsua_call_id,
+    _rdata: *mut sys::pjsip_rx_data,
+) {
+    // 180 Ringing: o chamador passa a ouvir o toque.
+    sys::pjsua_call_answer(call_id, 180, ptr::null(), ptr::null());
+    if let Some(ci) = call_info(call_id) {
+        emit(Event::IncomingCall {
+            call_id,
+            acc_id,
+            from: from_pj(&ci.remote_info),
+        });
+    }
+}
+
+unsafe extern "C" fn on_call_state(call_id: sys::pjsua_call_id, _e: *mut sys::pjsip_event) {
+    if let Some(ci) = call_info(call_id) {
+        emit(Event::CallState {
+            call_id,
+            state: CallState::from_raw(ci.state),
+            status_code: ci.last_status as u16,
+            reason: from_pj(&ci.last_status_text),
+        });
+    }
+}
+
+unsafe extern "C" fn on_call_media_state(call_id: sys::pjsua_call_id) {
+    let Some(ci) = call_info(call_id) else { return };
+    if ci.media_status == sys::pjsua_call_media_status_PJSUA_CALL_MEDIA_ACTIVE && ci.conf_slot >= 0
+    {
+        // Liga a chamada ao dispositivo de som (slot 0) nos dois sentidos.
+        sys::pjsua_conf_connect(ci.conf_slot, 0);
+        sys::pjsua_conf_connect(0, ci.conf_slot);
+        emit(Event::MediaActive { call_id });
+    }
+}
+
+unsafe extern "C" fn on_dtmf_digit2(
+    call_id: sys::pjsua_call_id,
+    info: *const sys::pjsua_dtmf_info,
+) {
+    if info.is_null() {
+        return;
+    }
+    if let Some(digit) = char::from_u32((*info).digit) {
+        emit(Event::Dtmf { call_id, digit });
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn dev(id: i32, name: &str, inputs: u32, outputs: u32) -> AudioDevice {
+        AudioDevice {
+            id,
+            name: name.into(),
+            driver: "ALSA".into(),
+            inputs,
+            outputs,
+        }
+    }
+
     #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
+    fn account_uris() {
+        let mut a = AccountConfig::new("1001", "x", "pbx.exemplo.com:5060");
+        assert_eq!(a.id_uri(), "<sip:1001@pbx.exemplo.com:5060>");
+        assert_eq!(a.reg_uri(), "sip:pbx.exemplo.com:5060");
+        a.display_name = Some("Maria \"M\"".into());
+        a.transport = Transport::Tcp;
+        assert_eq!(a.id_uri(), "\"Maria M\" <sip:1001@pbx.exemplo.com:5060>");
+        assert_eq!(a.reg_uri(), "sip:pbx.exemplo.com:5060;transport=tcp");
+    }
+
+    #[test]
+    fn device_resolution() {
+        let devs = vec![
+            dev(0, "default", 1, 1),
+            dev(1, "pulse", 1, 1),
+            dev(2, "plughw:CARD=USB,DEV=0", 1, 1),
+            dev(3, "hdmi:CARD=PCH,DEV=0", 0, 2),
+        ];
+        assert_eq!(resolve_device(&devs, "pulse", true).unwrap(), 1);
+        assert_eq!(resolve_device(&devs, "2", true).unwrap(), 2);
+        assert_eq!(resolve_device(&devs, "usb", true).unwrap(), 2);
+        // hdmi só tem saída
+        assert!(resolve_device(&devs, "hdmi", true).is_err());
+        assert_eq!(resolve_device(&devs, "hdmi", false).unwrap(), 3);
+        // "default" casa exato, mesmo havendo outros nomes parecidos
+        assert_eq!(resolve_device(&devs, "default", false).unwrap(), 0);
+        // ambíguo
+        let err = resolve_device(&devs, "card", false).unwrap_err();
+        assert!(err.message.contains("ambíguo"), "{err}");
+        assert!(resolve_device(&devs, "99", true).is_err());
+    }
+
+    #[test]
+    fn dtmf_validation() {
+        assert!(valid_dtmf("123*#A"));
+        assert!(!valid_dtmf(""));
+        assert!(!valid_dtmf("12x"));
+        assert!(!valid_dtmf("1 2"));
     }
 }
