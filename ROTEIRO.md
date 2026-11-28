@@ -38,7 +38,7 @@ docker compose -f docker/docker-compose.yml up -d --build
 cargo test -p alolinux-cli --test e2e -- --ignored --test-threads=1
 ```
 
-**Nota sobre o que o e2e prova e o que não prova:** os testes usam **áudio nulo** (sem placa de som) e conferem pacotes RTP, codec negociado, DTMF recebido e códigos de saída. Eles **não** provam que o áudio sai no alto-falante nem que o microfone é captado, e a escolha de dispositivo ALSA só foi testada até o `set_snd_dev` (sem abrir o hardware). A verificação com microfone/fone reais é manual e fica para a Fase 3.
+**Nota sobre o que o e2e prova e o que não prova:** os testes usam **áudio nulo** (sem placa de som) e conferem pacotes RTP, codec negociado, DTMF recebido e códigos de saída. Eles **não** provam que o áudio sai no alto-falante nem que o microfone é captado, e a escolha de dispositivo ALSA só foi testada até o `set_snd_dev` (sem abrir o hardware). A verificação com microfone/fone reais é manual. **Feita em 2026-11-28:** chamada ao ramal 600 com `capture_device`/`playback_device = "pipewire"` no microfone e alto-falantes internos do notebook: a voz foi e voltou, e o áudio do sistema seguiu normal depois. Com `plughw:` (acesso direto) a primeira tentativa não teve eco e o WirePlumber perdeu os nós da placa; a causa exata não foi determinada e não se repetiu usando `pipewire`.
 
 ## Fase 3 — Qualidade de áudio
 
