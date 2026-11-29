@@ -34,6 +34,19 @@ pub enum Transport {
     Tls,
 }
 
+/// Criptografia do áudio (SRTP). Exige o transporte TLS, porque as chaves vão na sinalização.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Srtp {
+    /// Áudio sem criptografia.
+    #[default]
+    Off,
+    /// Oferece SRTP; se o servidor não aceitar, a chamada segue sem criptografia.
+    Optional,
+    /// Só completa a chamada se o áudio for criptografado.
+    Required,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AccountSection {
@@ -46,6 +59,9 @@ pub struct AccountSection {
     pub display_name: Option<String>,
     #[serde(default)]
     pub transport: Transport,
+    /// Criptografia do áudio (exige `transport = "tls"`).
+    #[serde(default)]
+    pub srtp: Srtp,
 }
 
 /// Cancelamento de eco (medido em `crates/pjsua/tests/echo_processing.rs`).
@@ -179,6 +195,7 @@ username = "1001"
 # password = "senha-do-ramal"
 display_name = "Seu Nome"
 transport = "udp"               # "udp", "tcp" ou "tls" (TLS usa a porta 5061 se você não indicar outra)
+# srtp = "off"                  # criptografia do áudio: "off", "optional" ou "required" (exige transport = "tls")
 
 [audio]
 # Veja os dispositivos com: alolinux devices
@@ -253,6 +270,12 @@ impl Config {
         if self.codecs.iter().any(|c| c.trim().is_empty()) {
             return bad("codecs contém nome vazio");
         }
+        if a.srtp != Srtp::Off && a.transport != Transport::Tls {
+            return bad(
+                "account.srtp exige transport = \"tls\" (as chaves do SRTP viajam na sinalização \
+                 e só estão protegidas dentro do TLS)",
+            );
+        }
         if let Some(ca) = self.network.tls_ca_file.as_deref().map(str::trim) {
             if !ca.is_empty() && !Path::new(ca).is_file() {
                 return Err(ConfigError::Invalid(format!(
@@ -273,6 +296,7 @@ impl Config {
                 password: None,
                 display_name: None,
                 transport: Transport::default(),
+                srtp: Srtp::default(),
             },
             audio: AudioSection::default(),
             network: NetworkSection::default(),
@@ -396,6 +420,45 @@ mod tests {
         assert!(c.audio.auto_gain);
 
         assert!(Config::parse(&format!("{MIN}\n[audio]\necho_canceller = \"xyz\"\n")).is_err());
+    }
+
+    #[test]
+    fn srtp_requires_tls() {
+        let toml = |t: &str, srtp: &str| {
+            format!(
+                "[account]\nserver = \"pbx.local\"\nusername = \"1001\"\ntransport = \"{t}\"\nsrtp = \"{srtp}\"\n"
+            )
+        };
+        // padrão: desligado, em qualquer transporte
+        let c = Config::parse(&format!("{MIN}\n")).unwrap();
+        assert_eq!(c.account.srtp, Srtp::Off);
+        assert!(Config::parse(&toml("udp", "off")).is_ok());
+        // com TLS, as duas formas passam
+        assert_eq!(
+            Config::parse(&toml("tls", "required"))
+                .unwrap()
+                .account
+                .srtp,
+            Srtp::Required
+        );
+        assert_eq!(
+            Config::parse(&toml("tls", "optional"))
+                .unwrap()
+                .account
+                .srtp,
+            Srtp::Optional
+        );
+        // sem TLS as chaves iriam em claro na sinalização: erro explícito, nunca silêncio
+        for t in ["udp", "tcp"] {
+            for m in ["optional", "required"] {
+                let err = Config::parse(&toml(t, m)).unwrap_err().to_string();
+                assert!(
+                    err.contains("srtp") && err.contains("tls"),
+                    "{t}/{m}: {err}"
+                );
+            }
+        }
+        assert!(Config::parse(&toml("tls", "xyz")).is_err());
     }
 
     #[test]

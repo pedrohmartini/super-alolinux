@@ -737,3 +737,113 @@ fn tls_verification_can_be_turned_off() {
         network: "tls_verify = false",
     }));
 }
+
+// ---------------------------------------------------------------- Fase 6: SRTP
+
+/// `[stats]` da chamada, em texto (para conferir `srtp=`).
+fn stats_line(out: &str) -> String {
+    out.lines()
+        .find(|l| l.starts_with("[stats]"))
+        .unwrap_or_else(|| panic!("sem linha [stats]:\n{out}"))
+        .to_string()
+}
+
+/// `ext` liga para `dest` por TLS com o modo SRTP dado (`off`, `optional`, `required`).
+fn srtp_call(ext: &str, password: &str, srtp: &str, dest: &str) -> Run {
+    let net = format!("tls_ca_file = \"{}\"", test_ca());
+    let account = format!("transport = \"tls\"\nsrtp = \"{srtp}\"");
+    let child = command_ex(
+        ext,
+        password,
+        "PCMU",
+        &Extra {
+            server: Some("127.0.0.1"),
+            account: &account,
+            network: &net,
+        },
+        &["--call", dest, "--duration", "3"],
+    )
+    .spawn()
+    .unwrap();
+    finish(child, Duration::from_secs(40))
+}
+
+#[test]
+#[ignore = "requer o Asterisk de teste e docker/gen-certs.sh"]
+fn srtp_required_call_is_encrypted() {
+    let _g = serial();
+    let r = srtp_call("1101", "teste1101", "required", "600");
+    assert_echo_ok(&r);
+    let st = stats_line(&r.stdout);
+    // a cifra tem que aparecer: provamos que o SRTP está ATIVO, não só pedido
+    assert!(st.contains("srtp=AES_CM_128_HMAC_SHA1"), "{st}");
+}
+
+#[test]
+#[ignore = "requer o Asterisk de teste e docker/gen-certs.sh"]
+fn srtp_between_two_encrypted_extensions() {
+    let _g = serial();
+    let net = format!("tls_ca_file = \"{}\"", test_ca());
+    let account = "transport = \"tls\"\nsrtp = \"required\"";
+    let extra = Extra {
+        server: Some("127.0.0.1"),
+        account,
+        network: &net,
+    };
+    let mut callee = command_ex(
+        "1102",
+        "teste1102",
+        "PCMU",
+        &extra,
+        &["--auto-answer", "--exit-after-call"],
+    )
+    .spawn()
+    .unwrap();
+    let lines = lines_of(&mut callee);
+    let mut log = String::new();
+    wait_for(&lines, &mut log, "registrado", 20);
+    let caller = command_ex(
+        "1101",
+        "teste1101",
+        "PCMU",
+        &extra,
+        &["--call", "1102", "--duration", "3"],
+    )
+    .spawn()
+    .unwrap();
+    let r = finish(caller, Duration::from_secs(40));
+    // com limite de tempo: se a chamada nunca acontecer, o chamado não sai sozinho
+    let _ = finish(callee, Duration::from_secs(15));
+    assert_echo_ok(&r);
+    assert!(
+        stats_line(&r.stdout).contains("srtp=AES_CM_128"),
+        "{}",
+        r.stdout
+    );
+}
+
+#[test]
+#[ignore = "requer o Asterisk de teste e docker/gen-certs.sh"]
+fn srtp_required_refuses_a_server_without_srtp() {
+    let _g = serial();
+    // 1001 não tem SRTP no servidor: o Asterisk atende com áudio aberto e o softphone
+    // deve derrubar a chamada em vez de falar sem criptografia.
+    let r = srtp_call("1001", "teste1001", "required", "600");
+    assert!(!r.stdout.contains("estado: CONFIRMED"), "{}", r.stdout);
+    assert!(
+        !r.stdout.contains("[stats]") || !stats_line(&r.stdout).contains("rx_pkts=0"),
+        "{}",
+        r.stdout
+    );
+    assert!(r.stdout.contains("DISCONNECTED"), "{}", r.stdout);
+}
+
+#[test]
+#[ignore = "requer o Asterisk de teste e docker/gen-certs.sh"]
+fn srtp_optional_falls_back_to_plain_and_says_so() {
+    let _g = serial();
+    let r = srtp_call("1001", "teste1001", "optional", "600");
+    assert_echo_ok(&r);
+    // o servidor não tem SRTP: a chamada segue aberta e o [stats] não finge o contrário
+    assert!(stats_line(&r.stdout).contains("srtp=não"), "{}", r.stdout);
+}

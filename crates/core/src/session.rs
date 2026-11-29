@@ -1,6 +1,6 @@
 //! Sessão SIP: um endpoint pjsua + uma conta registrada. É a API usada pela CLI e pela GUI.
 
-use crate::config::{Config, ConfigError, EchoAggressiveness, EchoCanceller, Transport};
+use crate::config::{Config, ConfigError, EchoAggressiveness, EchoCanceller, Srtp, Transport};
 use pjsua::{AccountConfig, AudioDevice, CallId, CallStats, Endpoint, EndpointConfig, Event};
 use std::fmt;
 use std::sync::mpsc::Receiver;
@@ -86,6 +86,14 @@ fn map_transport(t: Transport) -> pjsua::Transport {
     }
 }
 
+fn map_srtp(s: Srtp) -> pjsua::Srtp {
+    match s {
+        Srtp::Off => pjsua::Srtp::Off,
+        Srtp::Optional => pjsua::Srtp::Optional,
+        Srtp::Required => pjsua::Srtp::Required,
+    }
+}
+
 pub struct Session {
     // Ordem importa: a conta é removida pelo Drop do endpoint, que deve ser o último.
     endpoint: Endpoint,
@@ -125,6 +133,7 @@ impl Session {
         );
         acc.display_name = config.account.display_name.clone();
         acc.transport = map_transport(config.account.transport);
+        acc.srtp = map_srtp(config.account.srtp);
         acc.keepalive_secs = config.network.keepalive_secs;
         let acc_id = endpoint.add_account(&acc)?;
 

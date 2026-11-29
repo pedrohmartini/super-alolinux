@@ -2,7 +2,7 @@
 //! `Config`; salvar e reiniciar a sessão é feito pelo `App` (callback `on_save`).
 
 use adw::prelude::*;
-use alolinux_core::config::{EchoCanceller, Transport};
+use alolinux_core::config::{EchoCanceller, Srtp, Transport};
 use alolinux_core::{AudioDevice, Config};
 use gtk::glib;
 use std::cell::RefCell;
@@ -42,6 +42,7 @@ struct Rows {
     password: adw::PasswordEntryRow,
     display_name: adw::EntryRow,
     transport: adw::ComboRow,
+    srtp: adw::ComboRow,
     capture: adw::ComboRow,
     playback: adw::ComboRow,
     hw_warning: adw::ActionRow,
@@ -189,6 +190,21 @@ fn build_rows(initial: &Config) -> Rows {
         })
         .build();
 
+    let srtp = adw::ComboRow::builder()
+        .title("Áudio criptografado (SRTP)")
+        .subtitle("Exige o transporte TLS. \"Obrigatório\" recusa chamadas sem criptografia.")
+        .model(&gtk::StringList::new(&[
+            "Desligado",
+            "Opcional",
+            "Obrigatório",
+        ]))
+        .selected(match c.account.srtp {
+            Srtp::Off => 0,
+            Srtp::Optional => 1,
+            Srtp::Required => 2,
+        })
+        .build();
+
     let capture = adw::ComboRow::builder().title("Microfone").build();
     let playback = adw::ComboRow::builder()
         .title("Alto-falante / fone")
@@ -262,6 +278,7 @@ fn build_rows(initial: &Config) -> Rows {
         password,
         display_name,
         transport,
+        srtp,
         capture,
         playback,
         hw_warning,
@@ -289,6 +306,7 @@ fn build_page(rows: &Rows, password_note: &str) -> adw::PreferencesPage {
         rows.password.upcast_ref(),
         rows.display_name.upcast_ref(),
         rows.transport.upcast_ref(),
+        rows.srtp.upcast_ref(),
     ] {
         account.add(w);
     }
@@ -338,6 +356,11 @@ fn collect(i: &Inner) -> Result<SavedSettings, String> {
         1 => Transport::Tcp,
         2 => Transport::Tls,
         _ => Transport::Udp,
+    };
+    cfg.account.srtp = match r.srtp.selected() {
+        1 => Srtp::Optional,
+        2 => Srtp::Required,
+        _ => Srtp::Off,
     };
 
     cfg.audio.capture_device = selected_name(&r.capture, &i.capture_names.borrow());

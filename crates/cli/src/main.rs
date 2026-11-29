@@ -292,11 +292,12 @@ struct State {
 fn print_stats(session: &Session, call: CallId) {
     match session.stats(call) {
         Some(s) => println!(
-            "[stats] chamada={call} rx_pkts={} tx_pkts={} rx_perdidos={} codec={}",
+            "[stats] chamada={call} rx_pkts={} tx_pkts={} rx_perdidos={} codec={} srtp={}",
             s.rx_packets,
             s.tx_packets,
             s.rx_lost,
-            s.codec.as_deref().unwrap_or("?")
+            s.codec.as_deref().unwrap_or("?"),
+            s.srtp.as_deref().unwrap_or("não")
         ),
         None => println!("[stats] chamada={call} indisponível"),
     }

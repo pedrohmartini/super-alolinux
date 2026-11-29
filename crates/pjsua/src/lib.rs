@@ -91,6 +91,28 @@ fn pick_ca_file(custom: Option<&str>, exists: impl Fn(&str) -> bool) -> Option<S
     }
 }
 
+/// Criptografia do áudio (SRTP, chaves trocadas na sinalização por SDES).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Srtp {
+    /// Áudio sem criptografia.
+    #[default]
+    Off,
+    /// Oferece SRTP; se o outro lado não aceitar, a chamada segue sem criptografia.
+    Optional,
+    /// Só completa a chamada se o áudio for criptografado.
+    Required,
+}
+
+impl Srtp {
+    fn raw(self) -> sys::pjmedia_srtp_use {
+        match self {
+            Srtp::Off => sys::pjmedia_srtp_use_PJMEDIA_SRTP_DISABLED,
+            Srtp::Optional => sys::pjmedia_srtp_use_PJMEDIA_SRTP_OPTIONAL,
+            Srtp::Required => sys::pjmedia_srtp_use_PJMEDIA_SRTP_MANDATORY,
+        }
+    }
+}
+
 /// Algoritmo de cancelamento de eco (medido em `tests/echo_processing.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum EchoAlgorithm {
@@ -214,6 +236,9 @@ pub struct AccountConfig {
     pub server: String,
     pub display_name: Option<String>,
     pub transport: Transport,
+    /// Criptografia do áudio. As chaves vão na sinalização, então o pjsua só usa SRTP quando
+    /// o transporte é TLS (com UDP/TCP ele oferece áudio aberto ou, em `Required`, recusa).
+    pub srtp: Srtp,
     /// Validade do registro, em segundos.
     pub reg_timeout_secs: u32,
     /// Intervalo do keep-alive (NAT), em segundos (0 = desligado).
@@ -232,6 +257,7 @@ impl AccountConfig {
             server: server.into(),
             display_name: None,
             transport: Transport::Udp,
+            srtp: Srtp::Off,
             reg_timeout_secs: 300,
             keepalive_secs: 15,
         }
@@ -272,6 +298,8 @@ pub struct CallStats {
     pub rx_lost: i32,
     /// Codec negociado, ex.: `opus/48000`, `PCMU/8000`.
     pub codec: Option<String>,
+    /// Conjunto de cifras do SRTP em uso (ex.: `AES_CM_128_HMAC_SHA1_80`); `None` = áudio aberto.
+    pub srtp: Option<String>,
 }
 
 /// Dono do estado global do pjsua. Ao sair de escopo, destrói o pjsua.
@@ -315,6 +343,10 @@ impl Endpoint {
         register_current_thread();
         let id = cfg.id_uri();
         let reg = cfg.reg_uri();
+        // No TLS, o primeiro Route da conta diz ao pjsua que a sinalização é segura (nível 1).
+        // Sem isso ele não acha `;transport=tls` na URI de destino e recusa o SRTP com
+        // PJSIP_ESESSIONINSECURE, mesmo estando em TLS.
+        let tls_proxy = format!("sip:{};transport=tls;lr", cfg.server);
         // SAFETY: as strings (`id`, `reg`, cfg.*) vivem até o fim da chamada, e o pjsua copia a config.
         unsafe {
             let mut acc: sys::pjsua_acc_config = std::mem::zeroed();
@@ -325,6 +357,13 @@ impl Endpoint {
             acc.ka_interval = cfg.keepalive_secs;
             acc.mwi_enabled = 1;
             acc.transport_id = self.transport_id;
+            if cfg.transport == Transport::Tls {
+                acc.proxy_cnt = 1;
+                acc.proxy[0] = to_pj(&tls_proxy);
+            }
+            acc.use_srtp = cfg.srtp.raw();
+            // 1 = as chaves só trafegam por TLS (o padrão do pjsua; nunca afrouxar isto).
+            acc.srtp_secure_signaling = 1;
             acc.cred_count = 1;
             let cred = &mut acc.cred_info[0];
             cred.realm = to_pj("*");
@@ -517,6 +556,7 @@ impl Endpoint {
                 tx_packets: st.rtcp.tx.pkt,
                 rx_lost: st.rtcp.rx.loss as i32,
                 codec,
+                srtp: srtp_suite(call_id),
             })
         }
     }
@@ -552,6 +592,30 @@ fn valid_dtmf(digits: &str) -> bool {
         && digits
             .chars()
             .all(|c| c.is_ascii_digit() || matches!(c, '*' | '#' | 'A'..='D' | 'a'..='d'))
+}
+
+/// Cifra do SRTP se (e só se) o SRTP estiver **ativo** na mídia da chamada.
+fn srtp_suite(call_id: CallId) -> Option<String> {
+    // SAFETY: struct zerada é válida para a função preencher; `buffer` guarda um
+    // `pjmedia_srtp_info` (por isso a leitura desalinhada) e `cbsize` diz o tamanho real.
+    unsafe {
+        let mut ti: sys::pjmedia_transport_info = std::mem::zeroed();
+        if sys::pjsua_call_get_med_transport_info(call_id, 0, &mut ti) != 0 {
+            return None;
+        }
+        let n = (ti.specific_info_cnt as usize).min(ti.spc_info.len());
+        ti.spc_info[..n]
+            .iter()
+            .find(|i| {
+                i.type_ == sys::pjmedia_transport_type_PJMEDIA_TRANSPORT_TYPE_SRTP
+                    && i.cbsize as usize >= std::mem::size_of::<sys::pjmedia_srtp_info>()
+            })
+            .and_then(|i| {
+                let info =
+                    std::ptr::read_unaligned(i.buffer.as_ptr() as *const sys::pjmedia_srtp_info);
+                (info.active != 0).then(|| from_pj(&info.tx_policy.name))
+            })
+    }
 }
 
 unsafe fn enum_audio_devices() -> Result<Vec<AudioDevice>> {
