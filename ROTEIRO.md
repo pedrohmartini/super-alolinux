@@ -120,7 +120,8 @@ FreePBX 17 (ISO oficial, Debian 12, Asterisk 22) em VM KVM com rede NAT padrão 
 - [x] Hold e retomar: o console confirma, o áudio volta e o RTP flui nos dois sentidos depois de retomar (~150 pacotes em 3 s)
 - [x] DTMF (RFC 2833): `123*#` chega inteiro e na ordem ao outro ramal
 - [x] Transferência cega: 2001 → 2002 e transferência de 2002 para `*43` (eco). O FreePBX aceitou o REFER e o progresso foi `Accepted → Trying → Ringing → 200 OK (final)`; quem transferiu desligou sozinho. Com **dois** ramais; ainda sem um terceiro humano do outro lado
-- [ ] Transferência assistida e transferência cega entre três ramais reais: falta o ramal 2003
+- [x] Transferência assistida (2001 fala com 2002, consulta 2003, `transferir-com`): o FreePBX aceitou o REFER (`200 OK (final)`), o 2001 saiu e 2002 e 2003 ficaram ligados entre si, com RTP nos dois sentidos (opus/48000)
+- [x] Transferência cega entre três ramais (2002 liga para 2001, que transfere para 2003): 2003 atende, 2002 segue na chamada (agora com o 2003) e o RTP flui (opus/48000)
 - [ ] O que o outro lado mostra ao receber hold: o log do CLI não mostra nada (e não verificamos com telefone real)
 - [ ] BLF e caixa postal (`*97`): ainda não rodados contra o FreePBX
 - [ ] Áudio real com headset e supressão de ruído
