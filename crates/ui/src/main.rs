@@ -7,6 +7,7 @@ use adw::prelude::*;
 use alolinux_core::config::{self, Config, ConfigError};
 use alolinux_core::SessionOptions;
 use clap::Parser;
+use gtk::gio;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -25,6 +26,9 @@ struct Args {
     /// Sem placa de som (para testes)
     #[arg(long)]
     null_audio: bool,
+    /// Links `tel:`/`sip:` a abrir (o desktop passa o link clicado aqui)
+    #[arg(value_name = "LINK")]
+    links: Vec<String>,
 }
 
 fn main() -> gtk::glib::ExitCode {
@@ -49,25 +53,46 @@ fn main() -> gtk::glib::ExitCode {
     };
 
     adw::init().expect("falha ao iniciar o libadwaita");
-    let application = adw::Application::builder().application_id(APP_ID).build();
+    let application = adw::Application::builder()
+        .application_id(APP_ID)
+        .flags(gio::ApplicationFlags::HANDLES_OPEN)
+        .build();
 
     // O App (e com ele o Backend) precisa viver até depois do `run`, para o PJSIP
     // cancelar o registro e encerrar com calma.
     let holder: Rc<RefCell<Option<Rc<app::App>>>> = Rc::new(RefCell::new(None));
-    {
+    // Cria a janela na primeira ativação; nas seguintes, só a traz para a frente.
+    let ensure_app = {
         let holder = holder.clone();
-        application.connect_activate(move |application| {
+        Rc::new(move |application: &adw::Application| -> Rc<app::App> {
             if let Some(existing) = holder.borrow().as_ref() {
-                existing.present();
-                return;
+                return existing.clone();
             }
             let app = app::App::new(application, startup.clone(), path.clone(), opts.clone());
-            app.present();
-            *holder.borrow_mut() = Some(app);
-        });
+            *holder.borrow_mut() = Some(app.clone());
+            app
+        })
+    };
+    {
+        let ensure_app = ensure_app.clone();
+        application.connect_activate(move |application| ensure_app(application).present());
     }
-    // Os argumentos já foram tratados pelo clap.
-    let code = application.run_with_args::<&str>(&[]);
+    // Links `tel:`/`sip:` (clique em número no navegador etc.): preenche o campo de discagem.
+    // Não liga sozinho: um link de página web não deve iniciar uma chamada sem o usuário ver.
+    application.connect_open(move |application, files, _| {
+        let app = ensure_app(application);
+        let target = files
+            .iter()
+            .find_map(|f| alolinux_core::uri::parse_dial_target(&f.uri()));
+        match target {
+            Some(t) => app.prefill_target(&t),
+            None => app.present(),
+        }
+    });
+    // O GApplication cuida de entregar os links à instância que já está aberta.
+    let mut run_args = vec!["super-alolinux".to_string()];
+    run_args.extend(args.links);
+    let code = application.run_with_args(&run_args);
     holder.borrow_mut().take();
     code
 }

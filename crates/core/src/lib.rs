@@ -8,6 +8,7 @@ pub mod reconnect;
 pub mod secrets;
 pub mod session;
 pub mod store;
+pub mod uri;
 pub mod wifi;
 
 pub use backend::{Backend, BackendEvent, Command};

@@ -431,6 +431,19 @@ impl App {
     }
 
     /// Liga para um número vindo das listas.
+    /// Link `tel:`/`sip:` recebido do desktop: traz a janela e deixa o destino no campo,
+    /// pronto para confirmar com Enter/Ligar.
+    pub fn prefill_target(&self, target: &str) {
+        self.w.window.present();
+        if !self.model.borrow().calls.is_empty() {
+            self.toast(&format!("Em chamada. Destino recebido: {target}"));
+            return;
+        }
+        self.w.entry.set_text(target);
+        self.w.entry.set_position(-1);
+        self.w.entry.grab_focus_without_selecting();
+    }
+
     fn dial_number(&self, number: &str) {
         if self.dial_pending.get() || !self.model.borrow().can_dial() {
             self.toast("Não é possível ligar agora");

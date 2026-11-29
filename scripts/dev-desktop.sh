@@ -10,7 +10,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 case "${1:-}" in
   install)
     mkdir -p "$(dirname "$DEST")"
-    sed -e "s|^Exec=.*|Exec=$ROOT/target/debug/super-alolinux|" "$ROOT/data/$ID.desktop" > "$DEST"
+    sed -e "s|^Exec=.*|Exec=$ROOT/target/debug/super-alolinux %u|" "$ROOT/data/$ID.desktop" > "$DEST"
     echo "NoDisplay=true" >> "$DEST"
     command -v update-desktop-database >/dev/null && update-desktop-database "$(dirname "$DEST")" || true
     echo "instalado: $DEST" ;;
