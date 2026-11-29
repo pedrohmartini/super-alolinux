@@ -158,8 +158,18 @@ Notas do que se aprendeu na 5A:
 
 - [ ] Handler de URI `sip:` / `tel:` e arquivo `.desktop`
 - [ ] Ícone de bandeja (opcional; GNOME exige extensão) e inicialização com a sessão
-- [ ] Pacote `.deb` (Debian/Ubuntu) e/ou Flatpak
+- [x] Pacote `.deb` (amd64): `scripts/build-deb.sh` gera `dist/super-alolinux_<versão>_amd64.deb` (3,2 MB) compilando num container **Ubuntu 24.04** (a distro-alvo mais antiga: um binário feito numa glibc mais nova não roda numa mais velha). Instala `super-alolinux` (janela) e `alolinux` (CLI), o `.desktop`, o ícone e um LEIAME. As dependências de biblioteca vêm do `dpkg-shlibdeps`; recomenda `pipewire-alsa` e um chaveiro. **Testado** (`scripts/test-deb.sh`): instala, abre a janela em X virtual e remove sem sobras em Ubuntu 24.04, 26.04 e Debian testing. **Não testado:** em um desktop real de colega (GNOME/KDE), o ícone no menu, e o chaveiro. O e-mail do mantenedor no pacote é um marcador (`pedro@invalid.example`). Flatpak, handler `sip:`/`tel:`, bandeja e início com a sessão ficam de fora (decisão: só o `.deb`).
 - [ ] Documentação de instalação e configuração para os colegas da empresa
+
+## Monitoramento de desempenho (feito)
+
+Como no super-rdp, mas para voz: o ícone de sinal na barra de título aparece durante a conversa (cor e ícone pela nota); o clique abre um gráfico dos últimos 5 minutos (latência, jitter, perda) e o resumo (latência atual/média/mín-máx, jitter, perda, MOS, codec, criptografia). Ao desligar, o aviso inclui "qualidade boa, perda 0,2 %".
+- **Como mede:** a cada 2 s o `Backend` lê as estatísticas RTCP do pjsua (RTT, jitter, perda nos dois sentidos). A conta fica em `core::quality` (estado puro, testado): perda **por intervalo** (os contadores do RTCP são acumulados), nota MOS pelo modelo E da ITU-T G.107 simplificado (atraso e perda; a mesma conta para todos os codecs, então para o Opus é conservadora), situação pela **média dos últimos 30 s** (um pico isolado não derruba a nota) e a causa principal (perda, latência ou jitter).
+- **Aviso do Wi-Fi** (`core::wifi`, rodando em outra thread): se a economia de energia do rádio está ligada, a janela explica e mostra o comando para desligar. O programa nunca altera a rede.
+- **Achado:** a primeira leitura de jitter do pjsua vem absurda (23 568 ms numa chamada local; o estimador do RFC 3550 parte de um valor arbitrário). Ela é descartada como aquecimento.
+- **Testado:** 18 testes unitários da qualidade e do Wi-Fi; o `Backend` contra o Asterisk (leituras chegam, nota "excelente" em localhost, resumo depois de desligar); o smoke da interface.
+- **Não testado:** a janela de detalhes **não foi vista na tela** (o smoke não a abre; confira o gráfico e as cores); a nota com perda ou latência **reais** (só valores sintéticos); o aviso do Wi-Fi num notebook.
+- **Intermitência no smoke:** em uma execução, "a interface encerrou" falhou (fechar a janela durante a chamada demorou 22 s); numa segunda, o Asterisk de teste parou sozinho (desligamento limpo) e derrubou duas checagens. Não repetiu com o Asterisk recém-iniciado (1,1 s). Causa não achada; se voltar, desconfie primeiro do estado do Asterisk.
 
 ## Riscos conhecidos
 

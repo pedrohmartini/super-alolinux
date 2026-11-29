@@ -7,3 +7,4 @@ config.toml
 .env
 # certificados e chaves de TESTE do Asterisk (docker/gen-certs.sh)
 /docker/certs
+dist

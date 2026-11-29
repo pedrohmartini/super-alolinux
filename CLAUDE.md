@@ -55,6 +55,8 @@ docker compose -f docker/docker-compose.yml up -d --build   # Asterisk de teste
 cargo test -p alolinux-cli --test e2e -- --ignored --test-threads=1   # e2e (exige o Asterisk acima)
 scripts/ui-smoke.sh   # teste de fumaça da interface em X virtual (exige o Asterisk)
 scripts/test-distros.sh   # build limpo em Ubuntu 24.04/26.04 e Debian testing (~6 min)
+scripts/build-deb.sh      # gera dist/super-alolinux_<versão>_amd64.deb (compila em Ubuntu 24.04)
+scripts/test-deb.sh       # instala o .deb em Ubuntu 24.04/26.04 e Debian testing e abre a janela
 ```
 
 Dependências de sistema (Debian/Ubuntu): `build-essential pkg-config libclang-dev libopus-dev libssl-dev libasound2-dev uuid-dev libgtk-4-dev libadwaita-1-dev`. SRTP e Speex vêm embutidos no pjproject.
