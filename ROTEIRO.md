@@ -117,7 +117,12 @@ FreePBX 17 (ISO oficial, Debian 12, Asterisk 22) em VM KVM com rede NAT padrão 
 - [x] Registro do ramal (`200 OK`, UDP)
 - [x] Chamada 2001 → 2002, com RTP nos dois sentidos (~200 pacotes em 4 s, sem perda), com G722, PCMA e PCMU. **Testado só com áudio nulo**, sem ouvir voz de verdade
 - [x] Opus: vem desligado no FreePBX (`488 Not Acceptable Here`); habilitado em Configurações → Asterisk SIP Settings → Audio Codecs (ordem `opus, g722, alaw, ulaw`, sem gsm/g726) + Apply Config. Depois disso, com a lista completa oferecida, o FreePBX negocia `opus/48000` (~196 pacotes em 4 s, sem perda). Antes, com a ordem padrão dele, escolhia PCMU
-- [ ] DTMF, hold, transferência cega e assistida, BLF, caixa postal (`*97`): ainda não rodados contra o FreePBX
+- [x] Hold e retomar: o console confirma, o áudio volta e o RTP flui nos dois sentidos depois de retomar (~150 pacotes em 3 s)
+- [x] DTMF (RFC 2833): `123*#` chega inteiro e na ordem ao outro ramal
+- [x] Transferência cega: 2001 → 2002 e transferência de 2002 para `*43` (eco). O FreePBX aceitou o REFER e o progresso foi `Accepted → Trying → Ringing → 200 OK (final)`; quem transferiu desligou sozinho. Com **dois** ramais; ainda sem um terceiro humano do outro lado
+- [ ] Transferência assistida e transferência cega entre três ramais reais: falta o ramal 2003
+- [ ] O que o outro lado mostra ao receber hold: o log do CLI não mostra nada (e não verificamos com telefone real)
+- [ ] BLF e caixa postal (`*97`): ainda não rodados contra o FreePBX
 - [ ] Áudio real com headset e supressão de ruído
 
 Notas do que se aprendeu na 5A:
