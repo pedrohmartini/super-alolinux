@@ -64,7 +64,7 @@ struct Widgets {
 /// Como o aplicativo começou, em relação ao `config.toml`.
 #[derive(Clone)]
 pub enum Startup {
-    Ready(Config),
+    Ready(Box<Config>),
     /// Primeira execução: o arquivo não existe.
     Missing,
     /// O arquivo existe, mas não pôde ser lido/validado.
@@ -110,7 +110,7 @@ impl App {
         let w = build_widgets(application);
         let (tx, rx) = async_channel::unbounded::<(u64, BackendEvent)>();
         let (config, startup_error, first_run) = match startup {
-            Startup::Ready(c) => (Some(c), None, false),
+            Startup::Ready(c) => (Some(*c), None, false),
             Startup::Missing => (None, None, true),
             Startup::Broken(msg) => (None, Some(msg), false),
         };

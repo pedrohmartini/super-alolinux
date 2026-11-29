@@ -54,6 +54,8 @@ struct Rows {
     keepalive: adw::SpinRow,
     tls_verify: adw::SwitchRow,
     tls_ca: adw::EntryRow,
+    stun: adw::EntryRow,
+    ice: adw::SwitchRow,
 }
 
 struct Inner {
@@ -272,6 +274,18 @@ fn build_rows(initial: &Config) -> Rows {
         .build();
     tls_ca.set_text(c.network.tls_ca_file.as_deref().unwrap_or(""));
 
+    let stun = adw::EntryRow::builder()
+        .title("Servidor STUN (atrás de NAT, opcional)")
+        .build();
+    stun.set_text(c.network.stun_server.as_deref().unwrap_or(""));
+    let ice = adw::SwitchRow::builder()
+        .title("ICE")
+        .subtitle(
+            "Procura um caminho de áudio através do NAT. O ramal do PBX também precisa ter ICE.",
+        )
+        .active(c.network.ice)
+        .build();
+
     Rows {
         server,
         username,
@@ -290,6 +304,8 @@ fn build_rows(initial: &Config) -> Rows {
         keepalive,
         tls_verify,
         tls_ca,
+        stun,
+        ice,
     }
 }
 
@@ -339,6 +355,8 @@ fn build_page(rows: &Rows, password_note: &str) -> adw::PreferencesPage {
     net.add(&rows.keepalive);
     net.add(&rows.tls_verify);
     net.add(&rows.tls_ca);
+    net.add(&rows.stun);
+    net.add(&rows.ice);
     page.add(&net);
     page
 }
@@ -382,6 +400,9 @@ fn collect(i: &Inner) -> Result<SavedSettings, String> {
     cfg.network.tls_verify = r.tls_verify.is_active();
     let ca = text(&r.tls_ca);
     cfg.network.tls_ca_file = (!ca.is_empty()).then_some(ca);
+    let stun = text(&r.stun);
+    cfg.network.stun_server = (!stun.is_empty()).then_some(stun);
+    cfg.network.ice = r.ice.is_active();
 
     cfg.validate().map_err(|e| e.to_string())?;
     let pw = r.password.text().to_string();

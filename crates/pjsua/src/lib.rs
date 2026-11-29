@@ -189,6 +189,11 @@ pub struct EndpointConfig {
     pub tls_ca_file: Option<String>,
     /// Porta SIP local (0 = porta efêmera).
     pub local_port: u16,
+    /// Servidor STUN (`host` ou `host:porta`) para descobrir o endereço público (NAT).
+    /// Se não responder, o pjsua segue sem ele (não impede de registrar).
+    pub stun_server: Option<String>,
+    /// ICE: tenta achar um caminho de áudio direto através do NAT (exige ICE no ramal do PBX).
+    pub ice: bool,
     /// Ordem de preferência dos codecs (ex.: `["opus", "G722", "PCMA", "PCMU"]`).
     /// Os codecs não listados ficam desabilitados. Vazio = padrão do PJSIP.
     pub codecs: Vec<String>,
@@ -215,6 +220,8 @@ impl Default for EndpointConfig {
             tls_verify: true,
             tls_ca_file: None,
             local_port: 0,
+            stun_server: None,
+            ice: false,
             codecs: Vec::new(),
             capture_device: None,
             playback_device: None,
@@ -291,11 +298,20 @@ pub struct AudioDevice {
     pub outputs: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct CallStats {
     pub rx_packets: u32,
     pub tx_packets: u32,
     pub rx_lost: i32,
+    /// Pacotes nossos que o outro lado diz ter perdido (vem dos relatórios RTCP dele).
+    pub tx_lost: i32,
+    /// Tempo de ida e volta até o outro lado, em ms. `None` até chegar o primeiro relatório
+    /// RTCP (alguns segundos depois do início da chamada).
+    pub rtt_ms: Option<f64>,
+    /// Oscilação (jitter) do áudio que recebemos, em ms.
+    pub rx_jitter_ms: f64,
+    /// Oscilação do áudio que enviamos, medida pelo outro lado, em ms.
+    pub tx_jitter_ms: f64,
     /// Codec negociado, ex.: `opus/48000`, `PCMU/8000`.
     pub codec: Option<String>,
     /// Conjunto de cifras do SRTP em uso (ex.: `AES_CM_128_HMAC_SHA1_80`); `None` = áudio aberto.
@@ -356,6 +372,14 @@ impl Endpoint {
             acc.reg_timeout = cfg.reg_timeout_secs;
             acc.ka_interval = cfg.keepalive_secs;
             acc.mwi_enabled = 1;
+            // NAT: o servidor diz (Via `received`/`rport`) o endereço visto de fora, e o pjsua
+            // passa a usá-lo no Contact, no Via e no SDP. É o que faz o áudio voltar atrás de NAT.
+            acc.allow_contact_rewrite = 1;
+            acc.allow_via_rewrite = 1;
+            acc.allow_sdp_nat_rewrite = 1;
+            // Só IPv4 na mídia: com ICE o pjsua oferecia um IPv6 link-local (`fe80::`) como
+            // endereço principal, que nenhum PBX alcança.
+            acc.ipv6_media_use = sys::pjsua_ipv6_use_PJSUA_IPV6_DISABLED;
             // O ritmo das tentativas é do `alolinux-core` (espera crescente, sem insistir em
             // senha errada). O retry do pjsua fica só como DETECTOR: quando a conexão TCP/TLS
             // cai, ele registra de novo 1 s depois e o resultado (falha) chega como evento.
@@ -573,6 +597,10 @@ impl Endpoint {
                 rx_packets: st.rtcp.rx.pkt,
                 tx_packets: st.rtcp.tx.pkt,
                 rx_lost: st.rtcp.rx.loss as i32,
+                tx_lost: st.rtcp.tx.loss as i32,
+                rtt_ms: (st.rtcp.rtt.n > 0).then(|| st.rtcp.rtt.last as f64 / 1000.0),
+                rx_jitter_ms: st.rtcp.rx.jitter.last as f64 / 1000.0,
+                tx_jitter_ms: st.rtcp.tx.jitter.last as f64 / 1000.0,
                 codec,
                 srtp: srtp_suite(call_id),
             })
@@ -759,6 +787,14 @@ unsafe fn init_inner(cfg: &EndpointConfig) -> Result<sys::pjsua_transport_id> {
     let mut ua: sys::pjsua_config = std::mem::zeroed();
     sys::pjsua_config_default(&mut ua);
     ua.max_calls = 4;
+    // A string precisa viver até `pjsua_init` (o pjsua copia lá dentro).
+    let stun = cfg.stun_server.as_deref().filter(|s| !s.trim().is_empty());
+    if let Some(stun) = stun {
+        ua.stun_srv_cnt = 1;
+        ua.stun_srv[0] = to_pj(stun);
+        // Um STUN fora do ar não pode impedir o softphone de funcionar.
+        ua.stun_ignore_failure = 1;
+    }
     let user_agent = cfg.user_agent.clone();
     ua.user_agent = to_pj(&user_agent);
     ua.cb.on_reg_state2 = Some(on_reg_state2);
@@ -779,6 +815,7 @@ unsafe fn init_inner(cfg: &EndpointConfig) -> Result<sys::pjsua_transport_id> {
     let mut media: sys::pjsua_media_config = std::mem::zeroed();
     sys::pjsua_media_config_default(&mut media);
     media.no_vad = cfg.no_vad as _;
+    media.enable_ice = cfg.ice as _;
     media.ec_options = cfg.echo.options();
     if let Some(tail) = cfg.echo_tail_ms {
         media.ec_tail_len = tail;

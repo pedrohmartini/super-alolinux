@@ -32,7 +32,7 @@ fn main() -> gtk::glib::ExitCode {
     let path = args.config.clone().or_else(config::default_path);
     let startup = match &path {
         Some(p) => match Config::load(p) {
-            Ok(c) => app::Startup::Ready(c),
+            Ok(c) => app::Startup::Ready(Box::new(c)),
             Err(ConfigError::Io(_, e)) if e.kind() == std::io::ErrorKind::NotFound => {
                 app::Startup::Missing
             }

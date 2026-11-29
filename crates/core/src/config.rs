@@ -137,6 +137,14 @@ pub struct NetworkSection {
     pub local_port: u16,
     #[serde(default = "default_keepalive")]
     pub keepalive_secs: u32,
+    /// Servidor STUN (`host` ou `host:porta`) para descobrir o endereço público atrás de NAT.
+    /// Vazio = desligado. Dentro da rede da empresa (PBX na LAN) não é preciso.
+    #[serde(default)]
+    pub stun_server: Option<String>,
+    /// ICE: procura o melhor caminho de áudio através do NAT. Só ajuda se o ramal do PBX
+    /// também tiver ICE ligado (no FreePBX: Avançado → Enable ICE Support).
+    #[serde(default)]
+    pub ice: bool,
     /// Só no transporte TLS: valida o certificado do servidor (padrão: sim).
     #[serde(default = "default_true")]
     pub tls_verify: bool,
@@ -155,6 +163,8 @@ impl Default for NetworkSection {
         NetworkSection {
             local_port: 0,
             keepalive_secs: default_keepalive(),
+            stun_server: None,
+            ice: false,
             tls_verify: true,
             tls_ca_file: None,
         }
@@ -221,6 +231,10 @@ transport = "udp"               # "udp", "tcp" ou "tls" (TLS usa a porta 5061 se
 [network]
 local_port = 0
 keepalive_secs = 15
+# Atrás de NAT (PBX fora da rede local): STUN descobre o endereço público; ICE acha o caminho
+# do áudio. Em geral só use com o FreePBX na nuvem. O ICE exige "Enable ICE Support" no ramal.
+# stun_server = "stun.l.google.com:19302"
+# ice = false
 # Só com transport = "tls". O certificado do servidor é validado por padrão; use `tls_ca_file`
 # com a CA da sua empresa (arquivo PEM) se o FreePBX usa certificado próprio.
 # tls_verify = true
@@ -399,6 +413,8 @@ mod tests {
         let c = Config::parse(MIN).unwrap();
         assert_eq!(c.account.transport, Transport::Udp);
         assert_eq!(c.network.keepalive_secs, 15);
+        assert!(c.network.stun_server.is_none());
+        assert!(!c.network.ice);
         assert_eq!(c.codecs[0], "opus");
         assert!(c.audio.capture_device.is_none());
     }

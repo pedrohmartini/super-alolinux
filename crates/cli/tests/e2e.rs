@@ -908,3 +908,102 @@ fn reconnects_by_itself_after_the_server_restarts_over_tcp() {
     wait_for(&rx, &mut log, "registrado (200", 60);
     drop(proc);
 }
+
+// ------------------------------------------------------- Fase 6: STUN, ICE, NAT
+
+/// STUN mínimo (RFC 5389) em UDP local: responde a cada Binding Request com o endereço de
+/// onde ela veio e conta quantas recebeu.
+struct FakeStun {
+    addr: String,
+    requests: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl FakeStun {
+    fn start() -> FakeStun {
+        use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+        use std::sync::Arc;
+        let sock = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        sock.set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let addr = sock.local_addr().unwrap().to_string();
+        let requests = Arc::new(AtomicU32::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (r, s) = (requests.clone(), stop.clone());
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 1500];
+            while !s.load(Ordering::Relaxed) {
+                let Ok((n, from)) = sock.recv_from(&mut buf) else {
+                    continue;
+                };
+                // cabeçalho STUN: tipo 0x0001 (Binding Request), 20 bytes, cookie 0x2112A442
+                if n < 20 || buf[0..2] != [0, 1] || buf[4..8] != [0x21, 0x12, 0xA4, 0x42] {
+                    continue;
+                }
+                r.fetch_add(1, Ordering::Relaxed);
+                let std::net::SocketAddr::V4(v4) = from else {
+                    continue;
+                };
+                let port = v4.port() ^ 0x2112;
+                let ip = u32::from(*v4.ip()) ^ 0x2112_A442;
+                let mut resp = vec![0x01, 0x01, 0, 12];
+                resp.extend_from_slice(&buf[4..20]); // cookie + id da transação
+                resp.extend_from_slice(&[0x00, 0x20, 0, 8, 0, 1]); // XOR-MAPPED-ADDRESS, IPv4
+                resp.extend_from_slice(&port.to_be_bytes());
+                resp.extend_from_slice(&ip.to_be_bytes());
+                let _ = sock.send_to(&resp, from);
+            }
+        });
+        FakeStun {
+            addr,
+            requests,
+            stop,
+        }
+    }
+
+    fn requests(&self) -> u32 {
+        self.requests.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+impl Drop for FakeStun {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[test]
+#[ignore = "requer o Asterisk de teste (docker compose up)"]
+fn stun_is_queried_and_call_still_works() {
+    let _g = serial();
+    let stun = FakeStun::start();
+    let net = format!("stun_server = \"{}\"", stun.addr);
+    assert_echo_ok(&echo_call(&Extra {
+        network: &net,
+        ..Default::default()
+    }));
+    assert!(stun.requests() > 0, "o pjsua nunca consultou o STUN");
+}
+
+#[test]
+#[ignore = "requer o Asterisk de teste (docker compose up)"]
+fn dead_stun_server_does_not_block_registration() {
+    let _g = serial();
+    // porta 9 (discard) sem ninguém: ninguém responde
+    assert_echo_ok(&echo_call(&Extra {
+        network: "stun_server = \"127.0.0.1:9\"",
+        ..Default::default()
+    }));
+}
+
+#[test]
+#[ignore = "requer o Asterisk de teste (docker compose up)"]
+fn ice_call_has_rtp_both_ways() {
+    let _g = serial();
+    let stun = FakeStun::start();
+    let net = format!("stun_server = \"{}\"\nice = true", stun.addr);
+    assert_echo_ok(&echo_call(&Extra {
+        network: &net,
+        ..Default::default()
+    }));
+}

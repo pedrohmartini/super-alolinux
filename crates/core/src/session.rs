@@ -224,6 +224,8 @@ impl Session {
             tls_verify: config.network.tls_verify,
             tls_ca_file: config.network.tls_ca_file.clone(),
             local_port: config.network.local_port,
+            stun_server: config.network.stun_server.clone(),
+            ice: config.network.ice,
             codecs: config.codecs.clone(),
             capture_device: config.audio.capture_device.clone(),
             playback_device: config.audio.playback_device.clone(),
