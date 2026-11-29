@@ -35,6 +35,8 @@ export ALOLINUX_PASSWORD='senha-do-ramal'          # ou use account.password
 ./target/release/alolinux run                      # console interativo (digite `ajuda`)
 ```
 
+**Reconexão automática:** se a rede cair, o servidor reiniciar ou o notebook voltar da suspensão, o softphone registra sozinho de novo (esperas de 2 a 60 s) e mostra o estado na janela. Se o servidor recusar a senha (401/403/404), ele **não** insiste, para não acionar o bloqueio por tentativas do FreePBX: corrija a configuração.
+
 **TLS:** em `[account]` use `transport = "tls"` (porta 5061 se você não indicar outra). O certificado do servidor é validado, inclusive o nome. Se o FreePBX usa certificado de uma CA interna, aponte `[network] tls_ca_file` para o `.pem` da CA; `tls_verify = false` desliga a validação (cifra, mas aceita qualquer servidor: só para teste). No FreePBX, ligue o TLS em Configurações → Asterisk SIP Settings → Chan PJSIP.
 
 **Áudio criptografado (SRTP):** com TLS, `srtp = "optional"` oferece criptografia e segue sem ela se o servidor não aceitar; `srtp = "required"` só completa a chamada com o áudio cifrado. Sem TLS o SRTP é recusado na configuração (as chaves iriam em claro). No ramal do FreePBX: Avançado → Media Encryption = SRTP via SDES. O comando `stats` mostra `srtp=<cifra>` ou `srtp=não`.

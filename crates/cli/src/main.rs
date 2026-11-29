@@ -354,6 +354,19 @@ fn handle_event(
                 }
             }
         }
+        Event::Reconnecting {
+            attempt,
+            in_secs,
+            cause,
+        } => {
+            use alolinux_core::ReconnectCause as C;
+            let why = match cause {
+                C::RegistrationLost => "registro perdido",
+                C::NetworkChanged => "a rede mudou",
+                C::Resumed => "voltou da suspensão",
+            };
+            println!("[registro] reconectando ({why}; tentativa {attempt} em {in_secs} s)");
+        }
         Event::IncomingCall { call_id, from, .. } => {
             if st.current.is_some() {
                 // Outra chamada em andamento: não a substitui; o usuário decide.

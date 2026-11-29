@@ -112,9 +112,27 @@ pub fn parse_message_summary(body: &str) -> MwiSummary {
     out
 }
 
+/// Por que o softphone está tentando registrar de novo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReconnectCause {
+    /// O registro falhou ou caiu (servidor fora do ar, rede, timeout...).
+    RegistrationLost,
+    /// O endereço IP da máquina mudou, ou a rede voltou depois de cair.
+    NetworkChanged,
+    /// O computador voltou da suspensão.
+    Resumed,
+}
+
 /// Eventos emitidos pelos callbacks do PJSIP. Chegam por um canal, nunca com a UI bloqueada.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
+    /// Não vem do PJSIP: é a camada de cima (`alolinux-core`) avisando que vai registrar de
+    /// novo (`attempt` = número da próxima tentativa, `in_secs` = espera até ela).
+    Reconnecting {
+        attempt: u32,
+        in_secs: u32,
+        cause: ReconnectCause,
+    },
     Registration {
         acc_id: AccountId,
         code: u16,

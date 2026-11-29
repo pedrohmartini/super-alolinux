@@ -850,7 +850,7 @@ impl App {
             }
             label.add_css_class(match m.registration {
                 Registration::Registered => "status-ok",
-                Registration::Connecting => "status-wait",
+                Registration::Connecting | Registration::Reconnecting { .. } => "status-wait",
                 _ => "status-bad",
             });
         }

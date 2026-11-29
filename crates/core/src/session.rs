@@ -1,14 +1,22 @@
 //! Sessão SIP: um endpoint pjsua + uma conta registrada. É a API usada pela CLI e pela GUI.
 
 use crate::config::{Config, ConfigError, EchoAggressiveness, EchoCanceller, Srtp, Transport};
-use pjsua::{AccountConfig, AudioDevice, CallId, CallStats, Endpoint, EndpointConfig, Event};
+use crate::reconnect::{NetEvent, NetWatch, Reconnect};
+use pjsua::{
+    AccountConfig, AudioDevice, CallId, CallStats, Endpoint, EndpointConfig, Event, ReconnectCause,
+};
 use std::fmt;
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 #[derive(Debug)]
 pub enum SessionError {
     Config(ConfigError),
     Sip(pjsua::Error),
+    /// Não foi possível criar uma thread de apoio (eventos ou reconexão).
+    Thread(String),
 }
 
 impl fmt::Display for SessionError {
@@ -16,6 +24,7 @@ impl fmt::Display for SessionError {
         match self {
             SessionError::Config(e) => e.fmt(f),
             SessionError::Sip(e) => e.fmt(f),
+            SessionError::Thread(e) => write!(f, "não foi possível criar uma thread: {e}"),
         }
     }
 }
@@ -95,16 +104,118 @@ fn map_srtp(s: Srtp) -> pjsua::Srtp {
 }
 
 pub struct Session {
-    // Ordem importa: a conta é removida pelo Drop do endpoint, que deve ser o último.
-    endpoint: Endpoint,
+    // O Drop do endpoint remove a conta e deve ser o último a rodar: o vigia (que também tem
+    // um `Arc` dele) é encerrado e esperado em `Session::drop`, antes de os campos caírem.
+    endpoint: Arc<Endpoint>,
     acc_id: pjsua::AccountId,
     config: Config,
+    stop_watch: Option<Sender<()>>,
+    watcher: Option<JoinHandle<()>>,
+}
+
+/// Repassa os eventos do PJSIP para quem usa a `Session`, alimentando a política de
+/// reconexão: quando um registro falha, avisa que vai tentar de novo e em quanto tempo.
+fn forward_events(
+    from_pjsua: Receiver<Event>,
+    policy: Arc<Mutex<Reconnect>>,
+    to_app: Sender<Event>,
+) {
+    for ev in from_pjsua {
+        let notice = match &ev {
+            Event::Registration {
+                registered, code, ..
+            } => policy
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .on_registration(Instant::now(), *registered, *code),
+            _ => None,
+        };
+        if to_app.send(ev).is_err() {
+            break;
+        }
+        if let Some((attempt, in_secs)) = notice {
+            let _ = to_app.send(Event::Reconnecting {
+                attempt,
+                in_secs,
+                cause: ReconnectCause::RegistrationLost,
+            });
+        }
+    }
+}
+
+/// Sonda de rede chamada a cada segundo pelo vigia: `Some` = o computador acordou ou a rede mudou.
+pub type NetCheck = Box<dyn FnMut() -> Option<NetEvent> + Send>;
+
+/// A sonda de verdade (`NetWatch`). Criada só na primeira chamada, já na thread do vigia: ela
+/// resolve o nome do servidor pelo DNS, o que não pode atrasar o início da sessão.
+fn system_net_check(server: String) -> NetCheck {
+    let mut watch: Option<NetWatch> = None;
+    Box::new(move || watch.get_or_insert_with(|| NetWatch::new(&server)).check())
+}
+
+/// Vigia: a cada segundo procura suspensão/troca de rede e dispara as tentativas agendadas.
+fn watch_loop(
+    endpoint: Arc<Endpoint>,
+    acc_id: pjsua::AccountId,
+    mut net_check: NetCheck,
+    policy: Arc<Mutex<Reconnect>>,
+    to_app: Sender<Event>,
+    stop: Receiver<()>,
+) {
+    loop {
+        match stop.recv_timeout(Duration::from_secs(1)) {
+            Err(RecvTimeoutError::Timeout) => {}
+            _ => return,
+        }
+        let now = Instant::now();
+        let mut p = policy.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ev) = net_check() {
+            if p.trigger(now) {
+                let cause = match ev {
+                    NetEvent::Resumed => ReconnectCause::Resumed,
+                    NetEvent::Changed => ReconnectCause::NetworkChanged,
+                };
+                let _ = to_app.send(Event::Reconnecting {
+                    attempt: 1,
+                    in_secs: 0,
+                    cause,
+                });
+            }
+        }
+        if p.poll(now).is_some() {
+            // Não segura o cadeado durante a chamada ao PJSIP.
+            drop(p);
+            if endpoint.reregister(acc_id).is_err() {
+                // Normalmente "Object is busy" (já há um REGISTER em curso): tenta mais tarde.
+                let mut p = policy.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some((attempt, in_secs)) = p.on_registration(Instant::now(), false, 503) {
+                    let _ = to_app.send(Event::Reconnecting {
+                        attempt,
+                        in_secs,
+                        cause: ReconnectCause::RegistrationLost,
+                    });
+                }
+            }
+        }
+    }
 }
 
 impl Session {
     pub fn start(
         config: Config,
         opts: SessionOptions,
+    ) -> Result<(Session, Receiver<Event>), SessionError> {
+        let net_check = system_net_check(config.account.server.clone());
+        Session::start_with_net_check(config, opts, net_check)
+    }
+
+    /// Como [`Session::start`], mas com a sonda de rede dada: permite testar a reconexão
+    /// (suspensão, troca de IP) com o PJSIP real, sem mexer na rede do computador.
+    #[doc(hidden)]
+    pub fn start_with_net_check(
+        config: Config,
+        opts: SessionOptions,
+        net_check: NetCheck,
     ) -> Result<(Session, Receiver<Event>), SessionError> {
         let password = crate::secrets::resolve_password_system(&config)?;
         let (echo, echo_tail_ms) = echo_settings(&config.audio, &opts);
@@ -137,13 +248,36 @@ impl Session {
         acc.keepalive_secs = config.network.keepalive_secs;
         let acc_id = endpoint.add_account(&acc)?;
 
+        let endpoint = Arc::new(endpoint);
+        // Cada processo espalha um pouco as suas tentativas (muitos clientes, um servidor).
+        let jitter = (std::process::id() % 100) as f64 / 100.0;
+        let policy = Arc::new(Mutex::new(Reconnect::new(jitter)));
+        let (to_app, events) = channel();
+        {
+            let (policy, to_app) = (policy.clone(), to_app.clone());
+            std::thread::Builder::new()
+                .name("alolinux-events".into())
+                .spawn(move || forward_events(rx, policy, to_app))
+                .map_err(|e| SessionError::Thread(e.to_string()))?;
+        }
+        let (stop_watch, stop) = channel();
+        let watcher = {
+            let endpoint = endpoint.clone();
+            std::thread::Builder::new()
+                .name("alolinux-watch".into())
+                .spawn(move || watch_loop(endpoint, acc_id, net_check, policy, to_app, stop))
+                .map_err(|e| SessionError::Thread(e.to_string()))?
+        };
+
         Ok((
             Session {
                 endpoint,
                 acc_id,
                 config,
+                stop_watch: Some(stop_watch),
+                watcher: Some(watcher),
             },
-            rx,
+            events,
         ))
     }
 
@@ -224,6 +358,15 @@ impl Session {
 
     pub fn audio_devices(&self) -> Result<Vec<AudioDevice>, SessionError> {
         Ok(self.endpoint.audio_devices()?)
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        drop(self.stop_watch.take());
+        if let Some(w) = self.watcher.take() {
+            let _ = w.join();
+        }
     }
 }
 

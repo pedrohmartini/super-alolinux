@@ -2,7 +2,7 @@
 //! passado de fora), para ser testado sem janela, sem rede e sem PJSIP.
 
 use crate::backend::BackendEvent;
-use pjsua::{BuddyState, CallId, CallState, Event, MediaStatus, MwiSummary};
+use pjsua::{BuddyState, CallId, CallState, Event, MediaStatus, MwiSummary, ReconnectCause};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,6 +15,12 @@ pub enum Registration {
     Failed {
         code: u16,
         reason: String,
+    },
+    /// Perdeu o registro (ou a rede mudou) e está tentando de novo sozinho.
+    Reconnecting {
+        attempt: u32,
+        in_secs: u32,
+        cause: ReconnectCause,
     },
     /// A sessão nem chegou a iniciar (configuração, áudio, rede...).
     StartFailed(String),
@@ -276,6 +282,17 @@ impl CallModel {
                     }
                 };
             }
+            Event::Reconnecting {
+                attempt,
+                in_secs,
+                cause,
+            } => {
+                self.registration = Registration::Reconnecting {
+                    attempt: *attempt,
+                    in_secs: *in_secs,
+                    cause: *cause,
+                };
+            }
             Event::IncomingCall { call_id, from, .. } => {
                 let peer = display_peer(from);
                 let busy = !self.calls.is_empty();
@@ -418,6 +435,18 @@ pub fn registration_text(r: &Registration, username: &str) -> String {
             format!("Falha no registro ({code} {reason})")
         }
         Registration::Failed { reason, .. } => format!("Falha no registro ({reason})"),
+        Registration::Reconnecting {
+            attempt,
+            in_secs,
+            cause,
+        } => match cause {
+            ReconnectCause::NetworkChanged => "A rede mudou. Reconectando…".into(),
+            ReconnectCause::Resumed => "Voltou da suspensão. Reconectando…".into(),
+            ReconnectCause::RegistrationLost if *in_secs > 0 => {
+                format!("Sem conexão. Nova tentativa em {in_secs} s (tentativa {attempt})")
+            }
+            ReconnectCause::RegistrationLost => format!("Reconectando… (tentativa {attempt})"),
+        },
         Registration::StartFailed(m) => format!("Não foi possível iniciar: {m}"),
     }
 }
@@ -616,6 +645,50 @@ mod tests {
         assert_eq!(format_duration(Duration::from_secs(5)), "00:05");
         assert_eq!(format_duration(Duration::from_secs(65)), "01:05");
         assert_eq!(format_duration(Duration::from_secs(3700)), "1:01:40");
+    }
+
+    #[test]
+    fn reconnecting_status_and_recovery() {
+        let t0 = Instant::now();
+        let mut m = CallModel::new();
+        m.apply(&reg(true), t0);
+        assert!(m.can_dial());
+
+        let lost = |attempt, in_secs, cause| {
+            BackendEvent::Sip(Event::Reconnecting {
+                attempt,
+                in_secs,
+                cause,
+            })
+        };
+        // perdeu o registro: não disca, e o texto diz quando tenta de novo
+        m.apply(&reg(false), t0);
+        m.apply(&lost(2, 5, ReconnectCause::RegistrationLost), t0);
+        assert!(!m.can_dial());
+        assert_eq!(
+            registration_text(&m.registration, "1001"),
+            "Sem conexão. Nova tentativa em 5 s (tentativa 2)"
+        );
+        // a rede mudou / voltou da suspensão: textos próprios
+        m.apply(&lost(1, 0, ReconnectCause::NetworkChanged), t0);
+        assert_eq!(
+            registration_text(&m.registration, "1001"),
+            "A rede mudou. Reconectando…"
+        );
+        m.apply(&lost(1, 0, ReconnectCause::Resumed), t0);
+        assert_eq!(
+            registration_text(&m.registration, "1001"),
+            "Voltou da suspensão. Reconectando…"
+        );
+        m.apply(&lost(3, 0, ReconnectCause::RegistrationLost), t0);
+        assert_eq!(
+            registration_text(&m.registration, "1001"),
+            "Reconectando… (tentativa 3)"
+        );
+        // registrou de novo: volta ao normal
+        m.apply(&reg(true), t0);
+        assert_eq!(m.registration, Registration::Registered);
+        assert!(m.can_dial());
     }
 
     #[test]

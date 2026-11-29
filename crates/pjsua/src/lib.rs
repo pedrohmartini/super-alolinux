@@ -11,7 +11,7 @@ mod pjstr;
 pub use error::{Error, Result};
 pub use event::{
     parse_message_summary, AccountId, BuddyId, BuddyState, CallId, CallState, Event, MediaStatus,
-    MwiSummary,
+    MwiSummary, ReconnectCause,
 };
 
 use error::check;
@@ -356,6 +356,14 @@ impl Endpoint {
             acc.reg_timeout = cfg.reg_timeout_secs;
             acc.ka_interval = cfg.keepalive_secs;
             acc.mwi_enabled = 1;
+            // O ritmo das tentativas é do `alolinux-core` (espera crescente, sem insistir em
+            // senha errada). O retry do pjsua fica só como DETECTOR: quando a conexão TCP/TLS
+            // cai, ele registra de novo 1 s depois e o resultado (falha) chega como evento.
+            // Com `reg_retry_interval = 0` ele não reage à queda e ficaríamos "registrados"
+            // com a conexão morta. As tentativas seguintes dele (a cada hora) não atrapalham.
+            acc.reg_first_retry_interval = 1;
+            acc.reg_retry_interval = 3600;
+            acc.reg_retry_random_interval = 0;
             acc.transport_id = self.transport_id;
             if cfg.transport == Transport::Tls {
                 acc.proxy_cnt = 1;
@@ -376,6 +384,16 @@ impl Endpoint {
             check(sys::pjsua_acc_add(&acc, 1, &mut acc_id), "registrar conta")?;
             Ok(acc_id)
         }
+    }
+
+    /// Pede um novo REGISTER agora. Falha (`Object is busy`) se já houver um em andamento.
+    pub fn reregister(&self, acc_id: AccountId) -> Result<()> {
+        register_current_thread();
+        // SAFETY: chamada simples com id.
+        check(
+            unsafe { sys::pjsua_acc_set_registration(acc_id, 1) },
+            "registrar de novo",
+        )
     }
 
     pub fn remove_account(&self, acc_id: AccountId) -> Result<()> {

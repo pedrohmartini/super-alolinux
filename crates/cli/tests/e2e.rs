@@ -847,3 +847,64 @@ fn srtp_optional_falls_back_to_plain_and_says_so() {
     // o servidor não tem SRTP: a chamada segue aberta e o [stats] não finge o contrário
     assert!(stats_line(&r.stdout).contains("srtp=não"), "{}", r.stdout);
 }
+
+// ---------------------------------------------------------------- Fase 6: reconexão
+
+/// Religa o Asterisk de teste ao sair (inclusive se o teste falhar no meio), senão os
+/// testes seguintes ficariam sem servidor.
+struct StartAsterisk;
+
+impl Drop for StartAsterisk {
+    fn drop(&mut self) {
+        let _ = Command::new("docker")
+            .args(["start", "alolinux-asterisk"])
+            .output();
+        let _ = Command::new("docker")
+            .args([
+                "exec",
+                "alolinux-asterisk",
+                "asterisk",
+                "-rx",
+                "core waitfullybooted",
+            ])
+            .output();
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+#[test]
+#[ignore = "requer o Asterisk de teste (docker compose up); para e religa o servidor"]
+fn reconnects_by_itself_after_the_server_restarts_over_tcp() {
+    let _g = serial();
+    let _restart = StartAsterisk;
+    let mut child = command_ex(
+        "1001",
+        "teste1001",
+        "PCMU",
+        &Extra {
+            account: "transport = \"tcp\"",
+            ..Default::default()
+        },
+        &[],
+    )
+    .spawn()
+    .unwrap();
+    let rx = lines_of(&mut child);
+    let proc = Proc(child);
+    let mut log = String::new();
+    wait_for(&rx, &mut log, "registrado (200", 20);
+
+    // o servidor some: o softphone tem que perceber e avisar que vai tentar de novo
+    let _ = Command::new("docker")
+        .args(["stop", "-t", "1", "alolinux-asterisk"])
+        .output();
+    wait_for(&rx, &mut log, "NÃO registrado", 20);
+    wait_for(&rx, &mut log, "reconectando", 10);
+
+    // o servidor volta: sem ninguém mexer, ele registra sozinho
+    let _ = Command::new("docker")
+        .args(["start", "alolinux-asterisk"])
+        .output();
+    wait_for(&rx, &mut log, "registrado (200", 60);
+    drop(proc);
+}
