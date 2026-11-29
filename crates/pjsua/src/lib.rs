@@ -58,6 +58,8 @@ pub enum Transport {
     #[default]
     Udp,
     Tcp,
+    /// SIP sobre TLS (porta padrão 5061), com validação do certificado do servidor.
+    Tls,
 }
 
 impl Transport {
@@ -65,7 +67,27 @@ impl Transport {
         match self {
             Transport::Udp => sys::pjsip_transport_type_e_PJSIP_TRANSPORT_UDP,
             Transport::Tcp => sys::pjsip_transport_type_e_PJSIP_TRANSPORT_TCP,
+            Transport::Tls => sys::pjsip_transport_type_e_PJSIP_TRANSPORT_TLS,
         }
+    }
+}
+
+/// Pacotes de certificados de autoridades (CA) do sistema, na ordem em que são procurados:
+/// Debian/Ubuntu, Fedora/RHEL, openSUSE.
+const SYSTEM_CA_BUNDLES: [&str; 3] = [
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/ssl/ca-bundle.pem",
+];
+
+/// Escolhe o arquivo de CAs: o do usuário, se houver, senão o primeiro pacote do sistema que existir.
+fn pick_ca_file(custom: Option<&str>, exists: impl Fn(&str) -> bool) -> Option<String> {
+    match custom.map(str::trim).filter(|c| !c.is_empty()) {
+        Some(c) => Some(c.to_string()),
+        None => SYSTEM_CA_BUNDLES
+            .iter()
+            .find(|p| exists(p))
+            .map(|p| p.to_string()),
     }
 }
 
@@ -137,6 +159,12 @@ impl EchoConfig {
 #[derive(Debug, Clone)]
 pub struct EndpointConfig {
     pub transport: Transport,
+    /// Só no TLS: valida o certificado do servidor (padrão: sim). Desligar deixa a conexão
+    /// cifrada, mas aceita qualquer servidor (vulnerável a quem se passar por ele).
+    pub tls_verify: bool,
+    /// Só no TLS: arquivo PEM com a CA que assinou o certificado do servidor (ex.: a CA interna
+    /// da empresa). Vazio = pacote de CAs do sistema.
+    pub tls_ca_file: Option<String>,
     /// Porta SIP local (0 = porta efêmera).
     pub local_port: u16,
     /// Ordem de preferência dos codecs (ex.: `["opus", "G722", "PCMA", "PCMU"]`).
@@ -162,6 +190,8 @@ impl Default for EndpointConfig {
     fn default() -> Self {
         EndpointConfig {
             transport: Transport::Udp,
+            tls_verify: true,
+            tls_ca_file: None,
             local_port: 0,
             codecs: Vec::new(),
             capture_device: None,
@@ -221,6 +251,7 @@ impl AccountConfig {
         match self.transport {
             Transport::Udp => format!("sip:{}", self.server),
             Transport::Tcp => format!("sip:{};transport=tcp", self.server),
+            Transport::Tls => format!("sip:{};transport=tls", self.server),
         }
     }
 }
@@ -245,7 +276,10 @@ pub struct CallStats {
 
 /// Dono do estado global do pjsua. Ao sair de escopo, destrói o pjsua.
 pub struct Endpoint {
-    _priv: (),
+    /// Transporte único criado na inicialização. As contas ficam presas a ele: sem isso o PJSIP
+    /// manda SUBSCRIBE/INVITE por UDP quando a URI não diz o transporte (e derruba o processo
+    /// numa asserção interna se o UDP não existe).
+    transport_id: sys::pjsua_transport_id,
 }
 
 impl Endpoint {
@@ -260,7 +294,7 @@ impl Endpoint {
         // SAFETY: sequência de inicialização documentada do pjsua; ver `init`.
         let result = unsafe { init(&cfg) };
         match result {
-            Ok(()) => Ok((Endpoint { _priv: () }, rx)),
+            Ok(transport_id) => Ok((Endpoint { transport_id }, rx)),
             Err(e) => {
                 *TX.lock().unwrap() = None;
                 IN_USE.store(false, Ordering::SeqCst);
@@ -290,6 +324,7 @@ impl Endpoint {
             acc.reg_timeout = cfg.reg_timeout_secs;
             acc.ka_interval = cfg.keepalive_secs;
             acc.mwi_enabled = 1;
+            acc.transport_id = self.transport_id;
             acc.cred_count = 1;
             let cred = &mut acc.cred_info[0];
             cred.realm = to_pj("*");
@@ -627,7 +662,7 @@ unsafe fn apply_codecs(codecs: &[String]) -> Result<()> {
     Ok(())
 }
 
-unsafe fn init(cfg: &EndpointConfig) -> Result<()> {
+unsafe fn init(cfg: &EndpointConfig) -> Result<sys::pjsua_transport_id> {
     // Antes do create: senão os logs de inicialização (nível 4) vazam mesmo com log_level baixo.
     sys::pj_log_set_level(cfg.log_level as _);
     check(sys::pjsua_create(), "pjsua_create")?;
@@ -638,7 +673,7 @@ unsafe fn init(cfg: &EndpointConfig) -> Result<()> {
     r
 }
 
-unsafe fn init_inner(cfg: &EndpointConfig) -> Result<()> {
+unsafe fn init_inner(cfg: &EndpointConfig) -> Result<sys::pjsua_transport_id> {
     let mut ua: sys::pjsua_config = std::mem::zeroed();
     sys::pjsua_config_default(&mut ua);
     ua.max_calls = 4;
@@ -672,6 +707,16 @@ unsafe fn init_inner(cfg: &EndpointConfig) -> Result<()> {
     let mut tcfg: sys::pjsua_transport_config = std::mem::zeroed();
     sys::pjsua_transport_config_default(&mut tcfg);
     tcfg.port = cfg.local_port as _;
+    // As strings precisam viver até depois de `pjsua_transport_create` (o PJSIP copia lá dentro).
+    let ca_file = pick_ca_file(cfg.tls_ca_file.as_deref(), |p| {
+        std::path::Path::new(p).is_file()
+    });
+    if cfg.transport == Transport::Tls {
+        tcfg.tls_setting.verify_server = cfg.tls_verify as _;
+        if let Some(ca) = &ca_file {
+            tcfg.tls_setting.ca_list_file = to_pj(ca);
+        }
+    }
     let mut tid: sys::pjsua_transport_id = -1;
     check(
         sys::pjsua_transport_create(cfg.transport.raw(), &tcfg, &mut tid),
@@ -689,7 +734,7 @@ unsafe fn init_inner(cfg: &EndpointConfig) -> Result<()> {
             cfg.playback_device.as_deref(),
         )?;
     }
-    Ok(())
+    Ok(tid)
 }
 
 // ---------------------------------------------------------------------------
@@ -871,6 +916,29 @@ mod tests {
         a.transport = Transport::Tcp;
         assert_eq!(a.id_uri(), "\"Maria M\" <sip:1001@pbx.exemplo.com:5060>");
         assert_eq!(a.reg_uri(), "sip:pbx.exemplo.com:5060;transport=tcp");
+        a.transport = Transport::Tls;
+        assert_eq!(a.reg_uri(), "sip:pbx.exemplo.com:5060;transport=tls");
+    }
+
+    #[test]
+    fn ca_file_choice() {
+        let none = |_: &str| false;
+        let only = |want: &'static str| move |p: &str| p == want;
+        // o arquivo do usuário vence, mesmo que exista um pacote do sistema
+        assert_eq!(
+            pick_ca_file(Some(" /srv/ca.pem "), only(SYSTEM_CA_BUNDLES[0])).as_deref(),
+            Some("/srv/ca.pem")
+        );
+        // vazio ou só espaços = pacote do sistema
+        assert_eq!(
+            pick_ca_file(Some("  "), only(SYSTEM_CA_BUNDLES[1])).as_deref(),
+            Some(SYSTEM_CA_BUNDLES[1])
+        );
+        assert_eq!(
+            pick_ca_file(None, only(SYSTEM_CA_BUNDLES[0])).as_deref(),
+            Some(SYSTEM_CA_BUNDLES[0])
+        );
+        assert_eq!(pick_ca_file(None, none), None);
     }
 
     #[test]

@@ -51,6 +51,8 @@ struct Rows {
     codecs: Vec<(&'static str, adw::SwitchRow)>,
     port: adw::SpinRow,
     keepalive: adw::SpinRow,
+    tls_verify: adw::SwitchRow,
+    tls_ca: adw::EntryRow,
 }
 
 struct Inner {
@@ -179,10 +181,11 @@ fn build_rows(initial: &Config) -> Rows {
     display_name.set_text(c.account.display_name.as_deref().unwrap_or(""));
     let transport = adw::ComboRow::builder()
         .title("Transporte")
-        .model(&gtk::StringList::new(&["UDP", "TCP"]))
+        .model(&gtk::StringList::new(&["UDP", "TCP", "TLS"]))
         .selected(match c.account.transport {
             Transport::Udp => 0,
             Transport::Tcp => 1,
+            Transport::Tls => 2,
         })
         .build();
 
@@ -241,6 +244,18 @@ fn build_rows(initial: &Config) -> Rows {
     keepalive.set_title("Keep-alive (segundos, 0 = desligado)");
     keepalive.set_value(c.network.keepalive_secs as f64);
 
+    let tls_verify = adw::SwitchRow::builder()
+        .title("Validar certificado do servidor (TLS)")
+        .subtitle(
+            "Recomendado. Desligar aceita qualquer servidor e permite que alguém se passe por ele.",
+        )
+        .active(c.network.tls_verify)
+        .build();
+    let tls_ca = adw::EntryRow::builder()
+        .title("Arquivo da CA do servidor (TLS, opcional)")
+        .build();
+    tls_ca.set_text(c.network.tls_ca_file.as_deref().unwrap_or(""));
+
     Rows {
         server,
         username,
@@ -256,6 +271,8 @@ fn build_rows(initial: &Config) -> Rows {
         codecs,
         port,
         keepalive,
+        tls_verify,
+        tls_ca,
     }
 }
 
@@ -302,6 +319,8 @@ fn build_page(rows: &Rows, password_note: &str) -> adw::PreferencesPage {
     let net = adw::PreferencesGroup::builder().title("Rede").build();
     net.add(&rows.port);
     net.add(&rows.keepalive);
+    net.add(&rows.tls_verify);
+    net.add(&rows.tls_ca);
     page.add(&net);
     page
 }
@@ -315,10 +334,10 @@ fn collect(i: &Inner) -> Result<SavedSettings, String> {
     cfg.account.username = text(&r.username);
     let dn = text(&r.display_name);
     cfg.account.display_name = (!dn.is_empty()).then_some(dn);
-    cfg.account.transport = if r.transport.selected() == 1 {
-        Transport::Tcp
-    } else {
-        Transport::Udp
+    cfg.account.transport = match r.transport.selected() {
+        1 => Transport::Tcp,
+        2 => Transport::Tls,
+        _ => Transport::Udp,
     };
 
     cfg.audio.capture_device = selected_name(&r.capture, &i.capture_names.borrow());
@@ -337,6 +356,9 @@ fn collect(i: &Inner) -> Result<SavedSettings, String> {
 
     cfg.network.local_port = r.port.value().round() as u16;
     cfg.network.keepalive_secs = r.keepalive.value().round() as u32;
+    cfg.network.tls_verify = r.tls_verify.is_active();
+    let ca = text(&r.tls_ca);
+    cfg.network.tls_ca_file = (!ca.is_empty()).then_some(ca);
 
     cfg.validate().map_err(|e| e.to_string())?;
     let pw = r.password.text().to_string();

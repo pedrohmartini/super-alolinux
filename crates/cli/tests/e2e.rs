@@ -44,8 +44,18 @@ fn reset_asterisk() {
     std::thread::sleep(Duration::from_millis(800));
 }
 
-fn config_file(name: &str, codecs: &str) -> PathBuf {
-    let server = std::env::var("ALOLINUX_E2E_SERVER").unwrap_or_else(|_| "127.0.0.1".into());
+/// Ajustes de rede de um teste: servidor, linhas extras de `[account]` e de `[network]`.
+#[derive(Default)]
+struct Extra<'a> {
+    server: Option<&'a str>,
+    account: &'a str,
+    network: &'a str,
+}
+
+fn config_file_ex(name: &str, codecs: &str, extra: &Extra) -> PathBuf {
+    let server = extra.server.map(str::to_string).unwrap_or_else(|| {
+        std::env::var("ALOLINUX_E2E_SERVER").unwrap_or_else(|_| "127.0.0.1".into())
+    });
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(format!("e2e-{name}.toml"));
@@ -58,7 +68,9 @@ fn config_file(name: &str, codecs: &str) -> PathBuf {
     std::fs::write(
         &path,
         format!(
-            "codecs = [{codecs_toml}]\n[account]\nserver = \"{server}\"\nusername = \"{name}\"\n"
+            "codecs = [{codecs_toml}]\n[account]\nserver = \"{server}\"\nusername = \"{name}\"\n{}\n\
+             [network]\n{}\n",
+            extra.account, extra.network
         ),
     )
     .unwrap();
@@ -66,9 +78,13 @@ fn config_file(name: &str, codecs: &str) -> PathBuf {
 }
 
 fn command(ext: &str, password: &str, codecs: &str, args: &[&str]) -> Command {
+    command_ex(ext, password, codecs, &Extra::default(), args)
+}
+
+fn command_ex(ext: &str, password: &str, codecs: &str, extra: &Extra, args: &[&str]) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_alolinux"));
     c.arg("--config")
-        .arg(config_file(ext, codecs))
+        .arg(config_file_ex(ext, codecs, extra))
         .arg("run")
         .arg("--null-audio")
         .args(args)
@@ -611,4 +627,113 @@ fn voicemail_indicator_arrives() {
     caller.say("sair");
     me.say("sair");
     clear_voicemail();
+}
+
+// ---------------------------------------------------------------- Fase 6: TCP e TLS
+
+/// CA de teste gerada por `docker/gen-certs.sh` (as chaves ficam fora do git).
+fn test_ca() -> String {
+    let p = format!("{}/../../docker/certs/ca.crt", env!("CARGO_MANIFEST_DIR"));
+    assert!(
+        std::path::Path::new(&p).is_file(),
+        "faltam os certificados de teste: rode docker/gen-certs.sh e recrie o contêiner"
+    );
+    p
+}
+
+fn echo_call(extra: &Extra) -> Run {
+    let child = command_ex(
+        "1001",
+        "teste1001",
+        "G722,PCMA,PCMU",
+        extra,
+        &["--call", "600", "--duration", "3"],
+    )
+    .spawn()
+    .unwrap();
+    finish(child, Duration::from_secs(40))
+}
+
+fn assert_echo_ok(r: &Run) {
+    assert_eq!(
+        r.code,
+        Some(0),
+        "stdout:\n{}\nstderr:\n{}",
+        r.stdout,
+        r.stderr
+    );
+    assert!(r.stdout.contains("estado: CONFIRMED"), "{}", r.stdout);
+    let (rx, tx) = stats(&r.stdout);
+    assert!(rx > 20 && tx > 20, "rx={rx} tx={tx}\n{}", r.stdout);
+}
+
+fn assert_registration_refused(r: &Run) {
+    assert_eq!(
+        r.code,
+        Some(2),
+        "stdout:\n{}\nstderr:\n{}",
+        r.stdout,
+        r.stderr
+    );
+    assert!(r.stderr.contains("falha no registro"), "{}", r.stderr);
+    assert!(!r.stdout.contains("CONFIRMED"), "{}", r.stdout);
+}
+
+#[test]
+#[ignore = "requer o Asterisk de teste (docker compose up)"]
+fn tcp_registers_and_calls() {
+    let _g = serial();
+    assert_echo_ok(&echo_call(&Extra {
+        account: "transport = \"tcp\"",
+        ..Default::default()
+    }));
+}
+
+#[test]
+#[ignore = "requer o Asterisk de teste e docker/gen-certs.sh"]
+fn tls_with_trusted_ca_registers_and_calls() {
+    let _g = serial();
+    let net = format!("tls_ca_file = \"{}\"", test_ca());
+    // sem porta: o TLS deve usar a 5061 sozinho
+    assert_echo_ok(&echo_call(&Extra {
+        server: Some("127.0.0.1"),
+        account: "transport = \"tls\"",
+        network: &net,
+    }));
+}
+
+#[test]
+#[ignore = "requer o Asterisk de teste e docker/gen-certs.sh"]
+fn tls_rejects_untrusted_certificate() {
+    let _g = serial();
+    // sem a CA de teste, o pacote de CAs do sistema não reconhece o certificado
+    assert_registration_refused(&echo_call(&Extra {
+        server: Some("127.0.0.1"),
+        account: "transport = \"tls\"",
+        ..Default::default()
+    }));
+}
+
+#[test]
+#[ignore = "requer o Asterisk de teste e docker/gen-certs.sh"]
+fn tls_rejects_certificate_for_another_name() {
+    let _g = serial();
+    // a CA é a certa, mas o certificado da 5062 é de outro nome (pbx.exemplo.test)
+    let net = format!("tls_ca_file = \"{}\"", test_ca());
+    assert_registration_refused(&echo_call(&Extra {
+        server: Some("127.0.0.1:5062"),
+        account: "transport = \"tls\"",
+        network: &net,
+    }));
+}
+
+#[test]
+#[ignore = "requer o Asterisk de teste (docker compose up)"]
+fn tls_verification_can_be_turned_off() {
+    let _g = serial();
+    assert_echo_ok(&echo_call(&Extra {
+        server: Some("127.0.0.1"),
+        account: "transport = \"tls\"",
+        network: "tls_verify = false",
+    }));
 }

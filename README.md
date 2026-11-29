@@ -35,6 +35,8 @@ export ALOLINUX_PASSWORD='senha-do-ramal'          # ou use account.password
 ./target/release/alolinux run                      # console interativo (digite `ajuda`)
 ```
 
+**TLS:** em `[account]` use `transport = "tls"` (porta 5061 se você não indicar outra). O certificado do servidor é validado, inclusive o nome. Se o FreePBX usa certificado de uma CA interna, aponte `[network] tls_ca_file` para o `.pem` da CA; `tls_verify = false` desliga a validação (cifra, mas aceita qualquer servidor: só para teste). No FreePBX, ligue o TLS em Configurações → Asterisk SIP Settings → Chan PJSIP.
+
 **Eco e ruído:** o padrão é WebRTC AEC3 com supressão de ruído (preferido em teste de ouvido). O supressor reduz ruído constante, mas **não separa vozes**: a conversa de quem está ao lado continua passando. Use um headset com microfone direcional (haste). Com PipeWire, `capture_device = "pipewire"` segue o microfone padrão do GNOME, então basta escolher o headset em Configurações > Som > Entrada.
 
 **Comparar o tratamento de ruído/eco (de ouvido):** com fone, ligue para `600` (eco) e compare

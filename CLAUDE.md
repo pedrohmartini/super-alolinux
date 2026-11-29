@@ -49,6 +49,7 @@ cargo build                      # o primeiro build compila o pjproject (demorad
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
+docker/gen-certs.sh   # certificados de TESTE para o TLS do Asterisk (uma vez; ficam fora do git)
 docker compose -f docker/docker-compose.yml up -d --build   # Asterisk de teste
 cargo test -p alolinux-cli --test e2e -- --ignored --test-threads=1   # e2e (exige o Asterisk acima)
 scripts/ui-smoke.sh   # teste de fumaça da interface em X virtual (exige o Asterisk)

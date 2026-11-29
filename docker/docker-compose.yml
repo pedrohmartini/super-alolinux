@@ -12,3 +12,4 @@ services:
       - ./asterisk/modules.conf:/etc/asterisk/modules.conf:ro
       - ./asterisk/voicemail.conf:/etc/asterisk/voicemail.conf:ro
       - ./asterisk/rtp.conf:/etc/asterisk/rtp.conf:ro
+      - ./certs:/etc/asterisk/certs:ro   # gere com docker/gen-certs.sh

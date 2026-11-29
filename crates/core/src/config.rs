@@ -31,6 +31,7 @@ pub enum Transport {
     #[default]
     Udp,
     Tcp,
+    Tls,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,6 +121,13 @@ pub struct NetworkSection {
     pub local_port: u16,
     #[serde(default = "default_keepalive")]
     pub keepalive_secs: u32,
+    /// Só no transporte TLS: valida o certificado do servidor (padrão: sim).
+    #[serde(default = "default_true")]
+    pub tls_verify: bool,
+    /// Só no transporte TLS: arquivo PEM com a CA que assinou o certificado do servidor
+    /// (a CA interna da empresa). Vazio = pacote de CAs do sistema.
+    #[serde(default)]
+    pub tls_ca_file: Option<String>,
 }
 
 fn default_keepalive() -> u32 {
@@ -131,6 +139,8 @@ impl Default for NetworkSection {
         NetworkSection {
             local_port: 0,
             keepalive_secs: default_keepalive(),
+            tls_verify: true,
+            tls_ca_file: None,
         }
     }
 }
@@ -168,7 +178,7 @@ server = "pbx.exemplo.com.br"   # ou "192.168.0.10:5060"
 username = "1001"
 # password = "senha-do-ramal"
 display_name = "Seu Nome"
-transport = "udp"               # "udp" ou "tcp"
+transport = "udp"               # "udp", "tcp" ou "tls" (TLS usa a porta 5061 se você não indicar outra)
 
 [audio]
 # Veja os dispositivos com: alolinux devices
@@ -194,6 +204,10 @@ transport = "udp"               # "udp" ou "tcp"
 [network]
 local_port = 0
 keepalive_secs = 15
+# Só com transport = "tls". O certificado do servidor é validado por padrão; use `tls_ca_file`
+# com a CA da sua empresa (arquivo PEM) se o FreePBX usa certificado próprio.
+# tls_verify = true
+# tls_ca_file = "/etc/ssl/certs/ca-da-empresa.pem"
 "#;
 
 /// Caminho padrão: `$XDG_CONFIG_HOME/super-alolinux/config.toml` (ou `~/.config/...`).
@@ -238,6 +252,13 @@ impl Config {
         }
         if self.codecs.iter().any(|c| c.trim().is_empty()) {
             return bad("codecs contém nome vazio");
+        }
+        if let Some(ca) = self.network.tls_ca_file.as_deref().map(str::trim) {
+            if !ca.is_empty() && !Path::new(ca).is_file() {
+                return Err(ConfigError::Invalid(format!(
+                    "network.tls_ca_file: arquivo não encontrado: {ca}"
+                )));
+            }
         }
         Ok(())
     }
@@ -375,6 +396,44 @@ mod tests {
         assert!(c.audio.auto_gain);
 
         assert!(Config::parse(&format!("{MIN}\n[audio]\necho_canceller = \"xyz\"\n")).is_err());
+    }
+
+    #[test]
+    fn tls_settings() {
+        // padrão: TLS validando o certificado, sem CA própria
+        let c = Config::parse(&format!("{MIN}\n")).unwrap();
+        assert!(c.network.tls_verify);
+        assert_eq!(c.network.tls_ca_file, None);
+
+        let toml = "[account]\nserver = \"pbx.local\"\nusername = \"1001\"\ntransport = \"tls\"\n\
+                    [network]\ntls_verify = false\n";
+        let c = Config::parse(toml).unwrap();
+        assert_eq!(c.account.transport, Transport::Tls);
+        assert!(!c.network.tls_verify);
+
+        // CA que não existe é erro claro (e não uma conexão que falha sem explicação)
+        let mut c = Config::new("pbx.local", "1001");
+        c.network.tls_ca_file = Some("/nao/existe/ca.pem".into());
+        let err = c.validate().unwrap_err().to_string();
+        assert!(
+            err.contains("tls_ca_file") && err.contains("/nao/existe/ca.pem"),
+            "{err}"
+        );
+
+        // CA existente (e vazia = pacote do sistema) é aceita; ida e volta no arquivo
+        let dir = temp_dir("tls");
+        std::fs::create_dir_all(&dir).unwrap();
+        let ca = dir.join("ca.pem");
+        std::fs::write(&ca, "x").unwrap();
+        c.network.tls_ca_file = Some(ca.display().to_string());
+        c.validate().unwrap();
+        c.account.transport = Transport::Tls;
+        let path = dir.join("config.toml");
+        c.save(&path).unwrap();
+        assert_eq!(Config::load(&path).unwrap(), c);
+        c.network.tls_ca_file = Some("  ".into());
+        c.validate().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn temp_dir(name: &str) -> PathBuf {

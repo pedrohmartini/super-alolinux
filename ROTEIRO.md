@@ -134,7 +134,10 @@ Notas do que se aprendeu na 5A:
 
 ## Fase 6 — Rede e segurança
 
-- [ ] TCP e TLS (5061) com validação de certificado
+- [x] TCP e TLS (5061) com validação de certificado. `transport = "tcp"` ou `"tls"` na conta; no TLS, `[network] tls_verify` (padrão: ligado) e `tls_ca_file` (CA da empresa; vazio = CAs do sistema). A janela de Configurações ganhou a opção TLS, a chave de validação e o campo da CA. Sem porta no servidor, o TLS usa a 5061.
+  - **Bug achado e corrigido:** TCP e TLS nunca tinham funcionado de verdade. Depois de registrar, o pjsua assinava o aviso de caixa postal (MWI) por **UDP** (a URI não diz o transporte), e como só existia o transporte TCP/TLS o PJSIP caía numa asserção interna (`pjsip_dlg_dec_lock`) e derrubava o processo. A conta agora fica presa ao transporte criado (`transport_id`).
+  - **Testado** (Asterisk do Docker, `docker/gen-certs.sh` gera CA e certificados de teste): TCP e TLS registram e completam chamada com RTP nos dois sentidos; TLS **recusa** CA desconhecida e certificado de **outro nome** (`PJSIP_TLS_ECERTVERIF`, então o nome do servidor é conferido); `tls_verify = false` aceita ambos. UDP segue passando em todos os 14 testes e2e.
+  - **Não testado:** TCP/TLS no FreePBX real (vêm desligados; ligar em Configurações → Asterisk SIP Settings → aba Chan PJSIP) e a CA do sistema contra um certificado público de verdade (Let's Encrypt).
 - [ ] SRTP
 - [ ] STUN/ICE, `rport`, keep-alive
 - [ ] Reconexão automática (queda de rede, suspensão do notebook)

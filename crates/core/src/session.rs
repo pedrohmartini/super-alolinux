@@ -82,6 +82,7 @@ fn map_transport(t: Transport) -> pjsua::Transport {
     match t {
         Transport::Udp => pjsua::Transport::Udp,
         Transport::Tcp => pjsua::Transport::Tcp,
+        Transport::Tls => pjsua::Transport::Tls,
     }
 }
 
@@ -101,6 +102,8 @@ impl Session {
         let (echo, echo_tail_ms) = echo_settings(&config.audio, &opts);
         let ep_cfg = EndpointConfig {
             transport: map_transport(config.account.transport),
+            tls_verify: config.network.tls_verify,
+            tls_ca_file: config.network.tls_ca_file.clone(),
             local_port: config.network.local_port,
             codecs: config.codecs.clone(),
             capture_device: config.audio.capture_device.clone(),
