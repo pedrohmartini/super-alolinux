@@ -111,7 +111,14 @@ Dividida em fatias, cada uma testada e commitada.
   - O pjsua só admite uma assinatura por contato, então não dá para assinar `presence` junto: ramal não registrado aparece como "Livre" (sem "Offline").
   - A faixa de "Tocando" não está no teste automático (o auto-atender é rápido demais). Está só coberta no mapeamento unitário.
   - O número de acesso à caixa postal (`*97`) é fixo no código.
-**5F — Validação final contra um FreePBX real em VM KVM** (pendente)
+**5F — Validação final contra um FreePBX real em VM KVM** (em andamento)
+
+FreePBX 17 (ISO oficial, Debian 12, Asterisk 22) em VM KVM com rede NAT padrão do libvirt (192.168.122.x; bridge não funciona em placa Wi-Fi). Ramais de teste 2001 e 2002 criados pelo painel (Conectividade → Ramais → Add New SIP [chan_pjsip]); credenciais só no `.env` local (fora do git); `freepbx.local.toml` sem senha.
+- [x] Registro do ramal (`200 OK`, UDP)
+- [x] Chamada 2001 → 2002, com RTP nos dois sentidos (~200 pacotes em 4 s, sem perda), com G722, PCMA e PCMU. **Testado só com áudio nulo**, sem ouvir voz de verdade
+- [x] Opus: vem desligado no FreePBX (`488 Not Acceptable Here`); habilitado em Configurações → Asterisk SIP Settings → Audio Codecs (ordem `opus, g722, alaw, ulaw`, sem gsm/g726) + Apply Config. Depois disso, com a lista completa oferecida, o FreePBX negocia `opus/48000` (~196 pacotes em 4 s, sem perda). Antes, com a ordem padrão dele, escolhia PCMU
+- [ ] DTMF, hold, transferência cega e assistida, BLF, caixa postal (`*97`): ainda não rodados contra o FreePBX
+- [ ] Áudio real com headset e supressão de ruído
 
 Notas do que se aprendeu na 5A:
 - Pedir a transferência milissegundos depois de atender faz o Asterisk responder `400/500`: ele ainda está montando a ponte entre as pernas (o REFER é aceito com `202` antes de o outro lado confirmar). Nenhuma pessoa faz isso, mas um teste automático precisa esperar o outro lado confirmar. Registrado no próprio teste.
