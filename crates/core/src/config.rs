@@ -109,6 +109,12 @@ pub struct AudioSection {
     /// Ganho automático do microfone (só com `webrtc3`).
     #[serde(default)]
     pub auto_gain: bool,
+    /// Toca um som quando chega uma chamada (pelo dispositivo de reprodução configurado).
+    #[serde(default = "default_true")]
+    pub ringtone: bool,
+    /// Dispositivo só do toque (ex.: alto-falante do notebook com a chamada no fone).
+    /// Vazio = toca no mesmo dispositivo da chamada.
+    pub ringtone_device: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -125,6 +131,8 @@ impl Default for AudioSection {
             noise_suppression: true,
             echo_aggressiveness: EchoAggressiveness::default(),
             auto_gain: false,
+            ringtone: true,
+            ringtone_device: None,
         }
     }
 }
@@ -227,6 +235,8 @@ transport = "udp"               # "udp", "tcp" ou "tls" (TLS usa a porta 5061 se
 # noise_suppression = true          # só webrtc e webrtc3
 # echo_aggressiveness = "default"   # "default"|"conservative"|"moderate"|"aggressive" (só webrtc; afeta o ECO, não o ruído)
 # auto_gain = false                 # só webrtc3
+# ringtone = true                   # toque ao receber chamada
+# ringtone_device = "default"       # toque em outro dispositivo que o da chamada
 
 [network]
 local_port = 0

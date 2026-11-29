@@ -3,7 +3,7 @@
 
 use crate::config::Config;
 use crate::session::{Session, SessionOptions};
-use pjsua::{AudioDevice, CallId, CallState, Event};
+use pjsua::{AudioDevice, CallId, CallState, Event, Ringtone};
 use std::collections::HashSet;
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
@@ -58,6 +58,68 @@ enum Msg {
     Shutdown,
 }
 
+/// Acompanha as chamadas para decidir qual toque deve estar tocando.
+#[derive(Default)]
+struct RingTracker {
+    /// Chamadas recebidas ainda não atendidas.
+    ringing: HashSet<CallId>,
+    /// Demais chamadas (discadas por nós ou já atendidas).
+    active: HashSet<CallId>,
+}
+
+impl RingTracker {
+    fn on_event(&mut self, ev: &Event) {
+        match ev {
+            Event::IncomingCall { call_id, .. } => {
+                self.active.remove(call_id);
+                self.ringing.insert(*call_id);
+            }
+            Event::CallState { call_id, state, .. } => match state {
+                CallState::Disconnected => {
+                    self.ringing.remove(call_id);
+                    self.active.remove(call_id);
+                }
+                CallState::Incoming => {
+                    if !self.active.contains(call_id) {
+                        self.ringing.insert(*call_id);
+                    }
+                }
+                CallState::Confirmed => {
+                    self.ringing.remove(call_id);
+                    self.active.insert(*call_id);
+                }
+                _ => {
+                    if !self.ringing.contains(call_id) {
+                        self.active.insert(*call_id);
+                    }
+                }
+            },
+            _ => {}
+        }
+    }
+
+    /// Atender, recusar ou desligar: o toque dessa chamada para na hora, sem esperar o PJSIP.
+    fn on_command(&mut self, cmd: &Command) {
+        if let Command::Answer(id) | Command::Reject(id) | Command::Busy(id) | Command::Hangup(id) =
+            cmd
+        {
+            if self.ringing.remove(id) && matches!(cmd, Command::Answer(_)) {
+                self.active.insert(*id);
+            }
+        }
+    }
+
+    fn desired(&self) -> Option<Ringtone> {
+        if self.ringing.is_empty() {
+            None
+        } else if self.active.is_empty() {
+            Some(Ringtone::Ring)
+        } else {
+            Some(Ringtone::Waiting)
+        }
+    }
+}
+
 pub struct Backend {
     tx: Sender<Msg>,
     join: Option<JoinHandle<()>>,
@@ -95,6 +157,8 @@ impl Backend {
                 if let Ok(devices) = session.audio_devices() {
                     on_event(BackendEvent::AudioDevices(devices));
                 }
+                let mut rings = RingTracker::default();
+                let mut ring_now: Option<Ringtone> = None;
                 let mut watched: Vec<(String, pjsua::BuddyId)> = Vec::new();
                 // Chamadas com conversa em andamento, para medir a qualidade do áudio.
                 let mut talking: HashSet<CallId> = HashSet::new();
@@ -143,12 +207,24 @@ impl Backend {
                             if let Some(id) = crate::call_model::transfer_completed(&ev) {
                                 let _ = session.hangup(id);
                             }
+                            rings.on_event(&ev);
                             on_event(BackendEvent::Sip(ev));
                         }
                         Msg::Cmd(Command::Watch(numbers)) => {
                             sync_watch(&session, &mut watched, numbers, &on_event)
                         }
-                        Msg::Cmd(cmd) => run_command(&session, cmd, &on_event),
+                        Msg::Cmd(cmd) => {
+                            rings.on_command(&cmd);
+                            run_command(&session, cmd, &on_event)
+                        }
+                    }
+                    // Só quando muda: uma falha (dispositivo ocupado) é avisada uma vez, não a cada evento.
+                    let want = rings.desired();
+                    if want != ring_now {
+                        ring_now = want;
+                        if let Err(e) = session.set_ringtone(want) {
+                            on_event(BackendEvent::Error(format!("Toque de chamada: {e}")));
+                        }
                     }
                 }
                 // `session` é destruída aqui (cancela o registro e encerra o pjsua).
@@ -259,5 +335,62 @@ fn sync_watch(
                 "Não foi possível monitorar {n}: {e}"
             ))),
         }
+    }
+}
+
+#[cfg(test)]
+mod ring_tests {
+    use super::*;
+
+    fn incoming(id: CallId) -> Event {
+        Event::IncomingCall {
+            call_id: id,
+            acc_id: 0,
+            from: "x".into(),
+        }
+    }
+    fn state(id: CallId, state: CallState) -> Event {
+        Event::CallState {
+            call_id: id,
+            state,
+            status_code: 0,
+            reason: String::new(),
+        }
+    }
+
+    #[test]
+    fn rings_until_answered() {
+        let mut t = RingTracker::default();
+        assert_eq!(t.desired(), None);
+        t.on_event(&incoming(1));
+        t.on_event(&state(1, CallState::Early));
+        assert_eq!(t.desired(), Some(Ringtone::Ring));
+        t.on_command(&Command::Answer(1));
+        assert_eq!(t.desired(), None);
+        t.on_event(&state(1, CallState::Confirmed));
+        assert_eq!(t.desired(), None);
+    }
+
+    #[test]
+    fn waiting_beep_during_a_call_and_ring_after() {
+        let mut t = RingTracker::default();
+        t.on_event(&state(1, CallState::Calling)); // chamada discada por nós
+        t.on_event(&state(1, CallState::Confirmed));
+        t.on_event(&incoming(2));
+        assert_eq!(t.desired(), Some(Ringtone::Waiting));
+        t.on_event(&state(1, CallState::Disconnected));
+        assert_eq!(t.desired(), Some(Ringtone::Ring));
+        t.on_event(&state(2, CallState::Disconnected)); // o chamador desistiu
+        assert_eq!(t.desired(), None);
+    }
+
+    #[test]
+    fn reject_and_state_before_incoming_event() {
+        let mut t = RingTracker::default();
+        t.on_event(&state(3, CallState::Incoming)); // CallState pode chegar antes
+        assert_eq!(t.desired(), Some(Ringtone::Ring));
+        t.on_event(&incoming(3));
+        t.on_command(&Command::Reject(3));
+        assert_eq!(t.desired(), None);
     }
 }

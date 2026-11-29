@@ -28,6 +28,7 @@ const CODECS: [(&str, &str); 4] = [
     ("PCMU", "G.711 µ-law"),
 ];
 const SYSTEM_DEFAULT: &str = "Padrão do sistema";
+const SAME_AS_CALL: &str = "Mesmo da chamada";
 
 /// O que o usuário confirmou no diálogo.
 pub struct SavedSettings {
@@ -49,6 +50,9 @@ struct Rows {
     echo: adw::ComboRow,
     noise: adw::SwitchRow,
     gain: adw::SwitchRow,
+    ringtone: adw::SwitchRow,
+    ring_device: adw::ComboRow,
+    show_all: adw::SwitchRow,
     codecs: Vec<(&'static str, adw::SwitchRow)>,
     port: adw::SpinRow,
     keepalive: adw::SpinRow,
@@ -59,13 +63,16 @@ struct Rows {
 }
 
 struct Inner {
-    dialog: adw::Dialog,
+    dialog: adw::Window,
     toasts: adw::ToastOverlay,
     rows: Rows,
     initial: Config,
     /// Nomes de dispositivo por posição do combo (`None` = padrão do sistema).
     capture_names: RefCell<Vec<Option<String>>>,
     playback_names: RefCell<Vec<Option<String>>>,
+    ring_names: RefCell<Vec<Option<String>>>,
+    /// Última lista de dispositivos recebida (para refazer os combos ao alternar o filtro).
+    devices: RefCell<Vec<AudioDevice>>,
 }
 
 /// Referência ao diálogo aberto (barata de clonar).
@@ -75,35 +82,60 @@ pub struct SettingsHandle {
 }
 
 impl SettingsHandle {
-    pub fn present(&self, parent: &impl IsA<gtk::Widget>) {
-        self.inner.dialog.present(Some(parent));
+    pub fn present(&self, parent: &impl IsA<gtk::Window>) {
+        self.inner.dialog.set_transient_for(Some(parent));
+        self.inner.dialog.present();
     }
 
     /// Atualiza as listas de dispositivos mantendo o que estava escolhido.
     pub fn set_devices(&self, devices: &[AudioDevice]) {
-        let i = &self.inner;
-        let cap = selected_name(&i.rows.capture, &i.capture_names.borrow());
-        let play = selected_name(&i.rows.playback, &i.playback_names.borrow());
-        fill_devices(
-            &i.rows.capture,
-            &i.capture_names,
-            devices,
-            true,
-            cap.as_deref(),
-        );
-        fill_devices(
-            &i.rows.playback,
-            &i.playback_names,
-            devices,
-            false,
-            play.as_deref(),
-        );
-        update_hw_warning(i);
+        *self.inner.devices.borrow_mut() = devices.to_vec();
+        refill(&self.inner);
     }
 
     pub fn on_closed(&self, f: impl Fn() + 'static) {
-        self.inner.dialog.connect_closed(move |_| f());
+        self.inner.dialog.connect_close_request(move |_| {
+            f();
+            glib::Propagation::Proceed
+        });
     }
+}
+
+/// Refaz os três combos de dispositivo a partir da lista guardada, mantendo as escolhas.
+fn refill(i: &Inner) {
+    let show_all = i.rows.show_all.is_active();
+    let devices = i.devices.borrow();
+    let cap = selected_name(&i.rows.capture, &i.capture_names.borrow());
+    let play = selected_name(&i.rows.playback, &i.playback_names.borrow());
+    let ring = selected_name(&i.rows.ring_device, &i.ring_names.borrow());
+    fill_devices(
+        &i.rows.capture,
+        &i.capture_names,
+        &devices,
+        true,
+        cap.as_deref(),
+        SYSTEM_DEFAULT,
+        show_all,
+    );
+    fill_devices(
+        &i.rows.playback,
+        &i.playback_names,
+        &devices,
+        false,
+        play.as_deref(),
+        SYSTEM_DEFAULT,
+        show_all,
+    );
+    fill_devices(
+        &i.rows.ring_device,
+        &i.ring_names,
+        &devices,
+        false,
+        ring.as_deref(),
+        SAME_AS_CALL,
+        show_all,
+    );
+    update_hw_warning(i);
 }
 
 fn selected_name(row: &adw::ComboRow, names: &[Option<String>]) -> Option<String> {
@@ -122,6 +154,13 @@ fn device_label(name: &str) -> String {
     }
 }
 
+/// Dispositivos que cabem numa lista curta: os servidores de som (`pipewire`, `pulse`, `default`)
+/// e as placas (`plughw:`). O resto do ALSA (hw, dmix, hdmi, surround, front...) só aparece
+/// em "Mostrar todos os dispositivos".
+fn is_common_device(name: &str) -> bool {
+    matches!(name, "pipewire" | "pulse" | "default") || name.starts_with("plughw:")
+}
+
 /// Reconstrói o combo: "Padrão do sistema" + dispositivos utilizáveis (+ o atual, se sumiu).
 fn fill_devices(
     row: &adw::ComboRow,
@@ -129,15 +168,19 @@ fn fill_devices(
     devices: &[AudioDevice],
     input: bool,
     current: Option<&str>,
+    default_label: &str,
+    show_all: bool,
 ) {
     let mut list: Vec<Option<String>> = vec![None];
     list.extend(
         devices
             .iter()
             .filter(|d| if input { d.inputs > 0 } else { d.outputs > 0 })
+            // O dispositivo escolhido sempre aparece, mesmo fora da lista curta.
+            .filter(|d| show_all || is_common_device(&d.name) || current == Some(d.name.as_str()))
             .map(|d| Some(d.name.clone())),
     );
-    let mut labels: Vec<String> = vec![SYSTEM_DEFAULT.to_string()];
+    let mut labels: Vec<String> = vec![default_label.to_string()];
     labels.extend(list.iter().flatten().map(|n| device_label(n)));
     if let Some(cur) = current {
         if !list.iter().flatten().any(|n| n == cur) {
@@ -158,6 +201,7 @@ fn update_hw_warning(i: &Inner) {
     let direct = [
         selected_name(&i.rows.capture, &i.capture_names.borrow()),
         selected_name(&i.rows.playback, &i.playback_names.borrow()),
+        selected_name(&i.rows.ring_device, &i.ring_names.borrow()),
     ]
     .iter()
     .flatten()
@@ -241,6 +285,21 @@ fn build_rows(initial: &Config) -> Rows {
         .active(c.audio.auto_gain)
         .build();
 
+    let ringtone = adw::SwitchRow::builder()
+        .title("Toque de chamada")
+        .subtitle("Toca um som quando chega uma chamada.")
+        .active(c.audio.ringtone)
+        .build();
+
+    let show_all = adw::SwitchRow::builder()
+        .title("Mostrar todos os dispositivos")
+        .subtitle("Avançado: inclui hw:, dmix, HDMI e outros nomes do ALSA.")
+        .build();
+    let ring_device = adw::ComboRow::builder()
+        .title("Dispositivo do toque")
+        .subtitle("Ex.: o alto-falante do notebook, com a conversa no fone.")
+        .build();
+
     let known = |name: &str| c.codecs.iter().any(|x| x.eq_ignore_ascii_case(name));
     let codecs = CODECS
         .iter()
@@ -299,6 +358,9 @@ fn build_rows(initial: &Config) -> Rows {
         echo,
         noise,
         gain,
+        ringtone,
+        ring_device,
+        show_all,
         codecs,
         port,
         keepalive,
@@ -336,6 +398,9 @@ fn build_page(rows: &Rows, password_note: &str) -> adw::PreferencesPage {
         rows.echo.upcast_ref(),
         rows.noise.upcast_ref(),
         rows.gain.upcast_ref(),
+        rows.ringtone.upcast_ref(),
+        rows.ring_device.upcast_ref(),
+        rows.show_all.upcast_ref(),
     ] {
         audio.add(w);
     }
@@ -386,6 +451,8 @@ fn collect(i: &Inner) -> Result<SavedSettings, String> {
     cfg.audio.echo_canceller = ECHO_VALUES[(r.echo.selected() as usize).min(ECHO_VALUES.len() - 1)];
     cfg.audio.noise_suppression = r.noise.is_active();
     cfg.audio.auto_gain = r.gain.is_active();
+    cfg.audio.ringtone = r.ringtone.is_active();
+    cfg.audio.ringtone_device = selected_name(&r.ring_device, &i.ring_names.borrow());
 
     cfg.codecs = merge_codecs(
         &i.initial.codecs,
@@ -458,12 +525,27 @@ pub fn open(
     toolbar.add_top_bar(&header);
     toolbar.set_content(Some(&toasts));
 
-    let dialog = adw::Dialog::builder()
+    // Janela própria (e não adw::Dialog): o Dialog nunca passa da largura da janela principal,
+    // que é estreita, e viraria uma folha apertada.
+    let dialog = adw::Window::builder()
         .title("Configurações")
-        .content_width(480)
-        .content_height(680)
-        .child(&toolbar)
+        .modal(true)
+        .default_width(680)
+        .default_height(720)
+        .content(&toolbar)
         .build();
+    let esc = gtk::EventControllerKey::new();
+    {
+        let dialog = dialog.clone();
+        esc.connect_key_pressed(move |_, key, _, _| {
+            if key == gtk::gdk::Key::Escape {
+                dialog.close();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+    }
+    dialog.add_controller(esc);
 
     let inner = Rc::new(Inner {
         dialog: dialog.clone(),
@@ -472,6 +554,8 @@ pub fn open(
         initial: initial.clone(),
         capture_names: RefCell::new(vec![None]),
         playback_names: RefCell::new(vec![None]),
+        ring_names: RefCell::new(vec![None]),
+        devices: RefCell::new(devices.to_vec()),
     });
     fill_devices(
         &inner.rows.capture,
@@ -479,6 +563,8 @@ pub fn open(
         devices,
         true,
         initial.audio.capture_device.as_deref(),
+        SYSTEM_DEFAULT,
+        false,
     );
     fill_devices(
         &inner.rows.playback,
@@ -486,9 +572,43 @@ pub fn open(
         devices,
         false,
         initial.audio.playback_device.as_deref(),
+        SYSTEM_DEFAULT,
+        false,
     );
+    fill_devices(
+        &inner.rows.ring_device,
+        &inner.ring_names,
+        devices,
+        false,
+        initial.audio.ringtone_device.as_deref(),
+        SAME_AS_CALL,
+        false,
+    );
+    {
+        let weak = Rc::downgrade(&inner);
+        inner.rows.show_all.connect_active_notify(move |_| {
+            if let Some(i) = weak.upgrade() {
+                refill(&i);
+            }
+        });
+    }
     update_hw_warning(&inner);
-    for combo in [&inner.rows.capture, &inner.rows.playback] {
+    {
+        let row = inner.rows.ring_device.clone();
+        inner
+            .rows
+            .ringtone
+            .connect_active_notify(move |sw| row.set_sensitive(sw.is_active()));
+        inner
+            .rows
+            .ring_device
+            .set_sensitive(inner.rows.ringtone.is_active());
+    }
+    for combo in [
+        &inner.rows.capture,
+        &inner.rows.playback,
+        &inner.rows.ring_device,
+    ] {
         let weak = Rc::downgrade(&inner);
         combo.connect_selected_notify(move |_| {
             if let Some(i) = weak.upgrade() {
@@ -573,6 +693,23 @@ mod tests {
             ("PCMU", true),
         ];
         assert_eq!(merge_codecs(&[], &sw), v(&["opus", "PCMA", "PCMU"]));
+    }
+
+    #[test]
+    fn short_list_keeps_servers_and_cards_only() {
+        for n in ["pipewire", "pulse", "default", "plughw:CARD=C3210,DEV=0"] {
+            assert!(is_common_device(n), "{n}");
+        }
+        for n in [
+            "hw:CARD=PCH,DEV=0",
+            "hdmi:CARD=PCH,DEV=1",
+            "dmix:CARD=PCH,DEV=3",
+            "surround51:CARD=PCH,DEV=0",
+            "sysdefault:CARD=PCH",
+            "front:CARD=PCH,DEV=0",
+        ] {
+            assert!(!is_common_device(n), "{n}");
+        }
     }
 
     #[test]

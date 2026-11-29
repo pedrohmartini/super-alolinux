@@ -200,6 +200,9 @@ pub struct EndpointConfig {
     /// Dispositivo de captura: id numérico ou parte do nome (veja [`Endpoint::audio_devices`]).
     pub capture_device: Option<String>,
     pub playback_device: Option<String>,
+    /// Dispositivo de reprodução só para o toque de chamada (mesma sintaxe de `playback_device`).
+    /// `None` = toca no mesmo dispositivo da chamada.
+    pub ringtone_device: Option<String>,
     /// Usa dispositivo de áudio nulo (sem placa de som): útil em testes e servidores.
     pub null_audio: bool,
     /// Desliga a detecção de voz (envia RTP continuamente, mesmo em silêncio).
@@ -225,6 +228,7 @@ impl Default for EndpointConfig {
             codecs: Vec::new(),
             capture_device: None,
             playback_device: None,
+            ringtone_device: None,
             null_audio: false,
             no_vad: false,
             echo_tail_ms: None,
@@ -320,6 +324,10 @@ pub struct CallStats {
 
 /// Dono do estado global do pjsua. Ao sair de escopo, destrói o pjsua.
 pub struct Endpoint {
+    /// Toque de chamada em execução (gerador de tom ligado ao dispositivo de som).
+    ring: Mutex<Option<RingPort>>,
+    /// Dispositivo próprio do toque, já resolvido na inicialização (`None` = o da chamada).
+    ring_device: Option<i32>,
     /// Transporte único criado na inicialização. As contas ficam presas a ele: sem isso o PJSIP
     /// manda SUBSCRIBE/INVITE por UDP quando a URI não diz o transporte (e derruba o processo
     /// numa asserção interna se o UDP não existe).
@@ -338,7 +346,20 @@ impl Endpoint {
         // SAFETY: sequência de inicialização documentada do pjsua; ver `init`.
         let result = unsafe { init(&cfg) };
         match result {
-            Ok(transport_id) => Ok((Endpoint { transport_id }, rx)),
+            Ok(transport_id) => Ok((
+                Endpoint {
+                    ring: Mutex::new(None),
+                    // Nome que não resolve: o toque cai no dispositivo da chamada.
+                    // SAFETY: o pjsua acabou de ser iniciado.
+                    ring_device: cfg.ringtone_device.as_deref().and_then(|spec| unsafe {
+                        enum_audio_devices()
+                            .and_then(|d| resolve_device(&d, spec, false))
+                            .ok()
+                    }),
+                    transport_id,
+                },
+                rx,
+            )),
             Err(e) => {
                 *TX.lock().unwrap() = None;
                 IN_USE.store(false, Ordering::SeqCst);
@@ -568,6 +589,25 @@ impl Endpoint {
         check(unsafe { sys::pjsua_call_dial_dtmf(call_id, &d) }, "DTMF")
     }
 
+    /// Liga (`Some`) ou desliga (`None`) o toque de chamada. Trocar de toque troca o som;
+    /// repetir o mesmo não faz nada. O som sai pelo dispositivo de reprodução em uso.
+    pub fn set_ringtone(&self, tone: Option<Ringtone>) -> Result<()> {
+        register_current_thread();
+        let mut cur = self.ring.lock().unwrap();
+        if cur.as_ref().map(|r| r.tone) == tone {
+            return Ok(());
+        }
+        if let Some(old) = cur.take() {
+            // SAFETY: `old` foi criado por `RingPort::start` e ainda não foi destruído.
+            unsafe { old.stop() };
+        }
+        if let Some(t) = tone {
+            // SAFETY: o pjsua está iniciado (existe um Endpoint).
+            *cur = Some(unsafe { RingPort::start(t, self.ring_device)? });
+        }
+        Ok(())
+    }
+
     /// Silencia/reativa o microfone (afeta todas as chamadas).
     pub fn set_mic_muted(&self, muted: bool) -> Result<()> {
         register_current_thread();
@@ -624,12 +664,120 @@ impl Endpoint {
 impl Drop for Endpoint {
     fn drop(&mut self) {
         register_current_thread();
+        if let Some(r) = self.ring.lock().unwrap().take() {
+            // SAFETY: o pjsua ainda existe; o toque precisa sair antes de `pjsua_destroy`.
+            unsafe { r.stop() };
+        }
         // SAFETY: único dono do estado global; nenhuma outra chamada acontece depois.
         unsafe {
             sys::pjsua_destroy();
         }
         *TX.lock().unwrap() = None;
         IN_USE.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Toques que o programa sabe tocar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ringtone {
+    /// Chamada recebida sem outra em andamento: "ring-ring" bem audível.
+    Ring,
+    /// Chamada recebida durante uma conversa: dois bipes curtos e baixos.
+    Waiting,
+}
+
+/// Porta geradora de tom ligada ao dispositivo de som (slot 0 do conference bridge).
+struct RingPort {
+    tone: Ringtone,
+    pool: *mut sys::pj_pool_t,
+    port: *mut sys::pjmedia_port,
+    slot: sys::pjsua_conf_port_id,
+    /// Saída de som própria do toque (nula quando o toque vai pelo bridge, no dispositivo da chamada).
+    snd: *mut sys::pjmedia_snd_port,
+}
+
+// SAFETY: os ponteiros só são usados sob o `Mutex` do Endpoint, e a API do pjsua é thread-safe.
+unsafe impl Send for RingPort {}
+
+impl RingPort {
+    unsafe fn start(tone: Ringtone, device: Option<i32>) -> Result<RingPort> {
+        // (freq1, freq2, ligado ms, desligado ms, volume 0..32767)
+        let pattern: &[(i16, i16, i16, i16, i16)] = match tone {
+            Ringtone::Ring => &[(440, 480, 400, 200, 14000), (440, 480, 400, 2000, 14000)],
+            Ringtone::Waiting => &[(440, 0, 150, 150, 6000), (440, 0, 150, 3500, 6000)],
+        };
+        let pool = sys::pjsua_pool_create(c"ringtone".as_ptr(), 1024, 1024);
+        if pool.is_null() {
+            return Err(Error::msg("toque", "sem memória"));
+        }
+        let mut port: *mut sys::pjmedia_port = ptr::null_mut();
+        let mut r = sys::pjmedia_tonegen_create(pool, 16000, 1, 320, 16, 0, &mut port);
+        if r == 0 {
+            let mut descs: Vec<sys::pjmedia_tone_desc> = pattern
+                .iter()
+                .map(|&(f1, f2, on, off, vol)| {
+                    let mut d: sys::pjmedia_tone_desc = std::mem::zeroed();
+                    d.freq1 = f1;
+                    d.freq2 = f2;
+                    d.on_msec = on;
+                    d.off_msec = off;
+                    d.volume = vol;
+                    d
+                })
+                .collect();
+            r = sys::pjmedia_tonegen_play(
+                port,
+                descs.len() as _,
+                descs.as_mut_ptr(),
+                sys::PJMEDIA_TONEGEN_LOOP as _,
+            );
+        }
+        let mut slot: sys::pjsua_conf_port_id = -1;
+        let mut snd: *mut sys::pjmedia_snd_port = ptr::null_mut();
+        if r == 0 {
+            match device {
+                // Dispositivo próprio: o gerador de tom toca direto, fora do bridge da chamada.
+                Some(dev) => {
+                    r = sys::pjmedia_snd_port_create_player(
+                        pool, dev, 16000, 1, 320, 16, 0, &mut snd,
+                    );
+                    if r == 0 {
+                        r = sys::pjmedia_snd_port_connect(snd, port);
+                    }
+                }
+                None => {
+                    r = sys::pjsua_conf_add_port(pool, port, &mut slot);
+                    if r == 0 {
+                        r = sys::pjsua_conf_connect(slot, 0);
+                    }
+                }
+            }
+        }
+        let rp = RingPort {
+            tone,
+            pool,
+            port,
+            slot,
+            snd,
+        };
+        if r != 0 {
+            rp.stop();
+            return check(r, "toque de chamada").map(|_| unreachable!());
+        }
+        Ok(rp)
+    }
+
+    unsafe fn stop(self) {
+        if !self.snd.is_null() {
+            sys::pjmedia_snd_port_destroy(self.snd);
+        }
+        if self.slot >= 0 {
+            sys::pjsua_conf_remove_port(self.slot);
+        }
+        if !self.port.is_null() {
+            sys::pjmedia_port_destroy(self.port);
+        }
+        sys::pj_pool_release(self.pool);
     }
 }
 

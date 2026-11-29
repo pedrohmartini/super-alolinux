@@ -229,6 +229,7 @@ impl Session {
             codecs: config.codecs.clone(),
             capture_device: config.audio.capture_device.clone(),
             playback_device: config.audio.playback_device.clone(),
+            ringtone_device: config.audio.ringtone_device.clone(),
             null_audio: opts.null_audio,
             // Em testes sem áudio real, mantém o RTP fluindo mesmo em silêncio.
             no_vad: opts.null_audio,
@@ -348,6 +349,12 @@ impl Session {
 
     pub fn send_dtmf(&self, call_id: CallId, digits: &str) -> Result<(), SessionError> {
         Ok(self.endpoint.send_dtmf(call_id, digits)?)
+    }
+
+    /// Liga/desliga o toque de chamada (ignora o pedido se `audio.ringtone` estiver desligado).
+    pub fn set_ringtone(&self, tone: Option<pjsua::Ringtone>) -> Result<(), SessionError> {
+        let tone = tone.filter(|_| self.config.audio.ringtone);
+        Ok(self.endpoint.set_ringtone(tone)?)
     }
 
     pub fn set_muted(&self, muted: bool) -> Result<(), SessionError> {
