@@ -1,6 +1,7 @@
 .status-ok { color: @success_color; }
 .status-bad { color: @error_color; }
 .status-wait { opacity: 0.7; }
+.status-off { opacity: 0.5; }
 .dial-entry { font-size: 1.6rem; padding: 10px 14px; }
 .keypad-button { min-width: 64px; min-height: 64px; padding: 0; font-size: 1.4rem; font-weight: 600; }
 .call-peer { font-size: 1.9rem; font-weight: 700; }
@@ -8,3 +9,4 @@
 .answer-button { background: @success_bg_color; color: @success_fg_color; }
 .hangup-button { background: @destructive_bg_color; color: @destructive_fg_color; }
 .status-warn { color: @warning_color; }
+button.toggle-active:checked { background: @success_bg_color; color: @success_fg_color; }

@@ -33,6 +33,11 @@ struct Widgets {
     stack: gtk::Stack,
     // página de discagem
     reg_label: gtk::Label,
+    /// Bolinha de estado + nome de exibição/ramal; abre o menu conectar/desconectar.
+    account_button: gtk::MenuButton,
+    account_dot: gtk::Label,
+    account_name: gtk::Label,
+    connect_button: gtk::Button,
     entry: gtk::Entry,
     dial_button: gtk::Button,
     /// Aparece quando há recados novos na caixa postal; liga para o acesso à caixa postal.
@@ -90,6 +95,8 @@ pub struct App {
     audio_devices: RefCell<Vec<AudioDevice>>,
     settings: RefCell<Option<SettingsHandle>>,
     dial_pending: Cell<bool>,
+    /// O usuário desconectou de propósito: não inicia sessão SIP até pedir para conectar.
+    offline: Cell<bool>,
     /// Chamada recebida que o usuário acabou de recusar (para a frase do aviso).
     declined: Cell<Option<CallId>>,
     history: RefCell<History>,
@@ -140,6 +147,7 @@ impl App {
             audio_devices: RefCell::new(Vec::new()),
             settings: RefCell::new(None),
             dial_pending: Cell::new(false),
+            offline: Cell::new(false),
             declined: Cell::new(None),
             history: RefCell::new(history),
             favorites: RefCell::new(favorites),
@@ -183,6 +191,26 @@ impl App {
         app
     }
 
+    /// Nome de exibição + ramal (ou só o ramal) para o indicador da conta.
+    fn account_title(&self) -> String {
+        let cfg = self.config.borrow();
+        let Some(c) = cfg.as_ref() else {
+            return String::new();
+        };
+        match c.account.display_name.as_deref().map(str::trim) {
+            Some(n) if !n.is_empty() => format!("{n} • {}", c.account.username),
+            _ => c.account.username.clone(),
+        }
+    }
+
+    fn toggle_connection(self: &Rc<Self>) {
+        if self.config.borrow().is_none() || !self.model.borrow().calls.is_empty() {
+            return;
+        }
+        self.offline.set(!self.offline.get());
+        self.restart_backend();
+    }
+
     fn username(&self) -> String {
         self.config
             .borrow()
@@ -199,6 +227,9 @@ impl App {
         self.dial_pending.set(false);
         self.declined.set(None);
         match self.config.borrow().clone() {
+            Some(_) if self.offline.get() => {
+                self.model.borrow_mut().registration = Registration::Disconnected;
+            }
             Some(cfg) => {
                 let tx = self.tx.clone();
                 *self.backend.borrow_mut() =
@@ -221,7 +252,11 @@ impl App {
     fn restart_backend(self: &Rc<Self>) {
         let old = self.backend.borrow_mut().take();
         self.generation.set(self.generation.get() + 1); // descarta eventos da sessão antiga
-        self.model.borrow_mut().registration = Registration::Connecting;
+        self.model.borrow_mut().registration = if self.offline.get() {
+            Registration::Disconnected
+        } else {
+            Registration::Connecting
+        };
         self.render();
         let (done_tx, done_rx) = async_channel::bounded::<()>(1);
         std::thread::spawn(move || {
@@ -755,6 +790,7 @@ impl App {
                         *app.config.borrow_mut() = Some(saved_cfg);
                         *app.startup_error.borrow_mut() = None;
                         app.toast(&note);
+                        app.offline.set(false);
                         app.restart_backend();
                     }
                     Err(e) => app.toast(&format!("Não foi possível salvar: {e}")),
@@ -856,17 +892,35 @@ impl App {
         let w = &self.w;
 
         let reg = registration_text(&m.registration, &self.username());
-        for label in [&w.reg_label, &w.reg_label_call] {
-            label.set_text(&reg);
-            for c in ["status-ok", "status-bad", "status-wait"] {
+        let class = match m.registration {
+            Registration::Registered => "status-ok",
+            Registration::Connecting | Registration::Reconnecting { .. } => "status-wait",
+            Registration::Disconnected => "status-off",
+            _ => "status-bad",
+        };
+        for label in [&w.reg_label, &w.reg_label_call, &w.account_dot] {
+            for c in ["status-ok", "status-bad", "status-wait", "status-off"] {
                 label.remove_css_class(c);
             }
-            label.add_css_class(match m.registration {
-                Registration::Registered => "status-ok",
-                Registration::Connecting | Registration::Reconnecting { .. } => "status-wait",
-                _ => "status-bad",
-            });
+            label.add_css_class(class);
         }
+        w.reg_label.set_text(&reg);
+        w.reg_label_call.set_text(&reg);
+        // Na página de discagem, "Registrado" já aparece como a bolinha verde.
+        let has_account = self.config.borrow().is_some();
+        w.reg_label
+            .set_visible(!(has_account && m.registration == Registration::Registered));
+        w.reg_label_call
+            .set_visible(!(has_account && m.registration == Registration::Registered));
+        w.account_button.set_visible(has_account);
+        let title = self.account_title();
+        w.account_name.set_text(&title);
+        w.connect_button.set_label(if self.offline.get() {
+            "Conectar"
+        } else {
+            "Desconectar"
+        });
+        w.connect_button.set_sensitive(m.calls.is_empty());
 
         let cur = m.current().cloned();
         let waiting = m.waiting().cloned();
@@ -884,11 +938,24 @@ impl App {
         ));
 
         if no_calls {
+            // Voltando de uma chamada: já deixa o campo pronto para digitar.
+            if w.stack.visible_child_name().as_deref() != Some("dial") {
+                w.entry.grab_focus_without_selecting();
+            }
             w.stack.set_visible_child_name("dial");
             let can = can_dial && !self.dial_pending.get();
             w.dial_button
                 .set_sensitive(can && !w.entry.text().trim().is_empty());
+            let was_sensitive = w.entry.is_sensitive();
             w.entry.set_sensitive(can || registered);
+            // O campo só habilita depois do registro: nesse momento, pega o foco.
+            if !was_sensitive
+                && w.entry.is_sensitive()
+                && w.window.is_active()
+                && self.settings.borrow().is_none()
+            {
+                w.entry.grab_focus_without_selecting();
+            }
             w.mute_button.set_active(false);
             w.keypad_button.set_active(false);
             return;
@@ -1152,6 +1219,7 @@ impl App {
 
         for (name, f) in [
             ("settings", App::open_settings as fn(&Rc<App>)),
+            ("toggle-connection", App::toggle_connection),
             ("about", |a: &Rc<App>| a.show_about()),
         ] {
             let action = gio::SimpleAction::new(name, None);
@@ -1165,6 +1233,20 @@ impl App {
         }
         self.app
             .set_accels_for_action("app.settings", &["<Control>comma"]);
+
+        // Ao abrir/voltar para a janela, o foco já vai para o campo de discagem.
+        let weak = Rc::downgrade(self);
+        w.window.connect_is_active_notify(move |win| {
+            if let Some(a) = weak.upgrade() {
+                if win.is_active()
+                    && a.w.stack.visible_child_name().as_deref() == Some("dial")
+                    && a.w.entry.is_sensitive()
+                    && a.settings.borrow().is_none()
+                {
+                    a.w.entry.grab_focus_without_selecting();
+                }
+            }
+        });
 
         // Fecha a janela: encerra a chamada ativa antes de sair.
         let weak = Rc::downgrade(self);
@@ -1324,6 +1406,35 @@ fn build_widgets(application: &adw::Application) -> Widgets {
         .build();
     voicemail_button.add_css_class("suggested-action");
     voicemail_button.add_css_class("pill");
+    let account_dot = gtk::Label::new(Some("●"));
+    let account_name = gtk::Label::new(None);
+    account_name.add_css_class("heading");
+    let account_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    account_row.append(&account_dot);
+    account_row.append(&account_name);
+    account_row.append(&gtk::Image::from_icon_name("pan-down-symbolic"));
+    let connect_button = gtk::Button::builder()
+        .action_name("app.toggle-connection")
+        .build();
+    connect_button.add_css_class("flat");
+    let account_popover = gtk::Popover::new();
+    account_popover.set_child(Some(&connect_button));
+    {
+        let pop = account_popover.clone();
+        connect_button.connect_clicked(move |_| pop.popdown());
+    }
+    let account_button = gtk::MenuButton::builder()
+        .child(&account_row)
+        .popover(&account_popover)
+        .halign(gtk::Align::Start)
+        .direction(gtk::ArrowType::Up)
+        .visible(false)
+        .tooltip_text("Conexão com o servidor")
+        .build();
+    account_button.add_css_class("flat");
+    account_button.set_margin_start(6);
+    account_button.set_margin_top(2);
+    account_button.set_margin_bottom(2);
     dial_page.append(&reg_label);
     dial_page.append(&voicemail_button);
     dial_page.append(&entry);
@@ -1393,12 +1504,14 @@ fn build_widgets(application: &adw::Application) -> Widgets {
         .build();
     mute_button.add_css_class("circular");
     mute_button.add_css_class("keypad-button");
+    mute_button.add_css_class("toggle-active");
     let keypad_button = gtk::ToggleButton::builder()
         .icon_name("input-dialpad-symbolic")
         .tooltip_text("Teclado (DTMF)")
         .build();
     keypad_button.add_css_class("circular");
     keypad_button.add_css_class("keypad-button");
+    keypad_button.add_css_class("toggle-active");
     let round = |icon: &str, tip: &str| {
         let b = gtk::Button::builder()
             .icon_name(icon)
@@ -1530,6 +1643,8 @@ fn build_widgets(application: &adw::Application) -> Widgets {
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
     toolbar.set_content(Some(&stack));
+    // Rodapé fixo: a conta aparece no mesmo lugar nas duas telas.
+    toolbar.add_bottom_bar(&account_button);
     let toasts = adw::ToastOverlay::new();
     toasts.set_child(Some(&toolbar));
 
@@ -1546,6 +1661,10 @@ fn build_widgets(application: &adw::Application) -> Widgets {
         toasts,
         stack,
         reg_label,
+        account_button,
+        account_dot,
+        account_name,
+        connect_button,
         entry,
         dial_button,
         voicemail_button,

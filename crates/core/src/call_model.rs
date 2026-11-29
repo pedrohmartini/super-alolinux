@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 pub enum Registration {
     /// Ainda não há conta configurada (primeira execução).
     NotConfigured,
+    /// O usuário desconectou de propósito (o programa segue aberto, sem sessão SIP).
+    Disconnected,
     /// Iniciando a sessão ou aguardando a resposta do servidor.
     Connecting,
     Registered,
@@ -458,6 +460,7 @@ pub fn transfer_completed(ev: &Event) -> Option<CallId> {
 pub fn registration_text(r: &Registration, username: &str) -> String {
     match r {
         Registration::NotConfigured => "Configure sua conta para começar".into(),
+        Registration::Disconnected => "Desconectado".into(),
         Registration::Connecting => "Conectando…".into(),
         Registration::Registered => format!("Registrado como {username}"),
         Registration::Failed { code, reason } if *code != 0 => {
@@ -595,6 +598,10 @@ mod tests {
         assert_eq!(
             registration_text(&Registration::NotConfigured, ""),
             "Configure sua conta para começar"
+        );
+        assert_eq!(
+            registration_text(&Registration::Disconnected, "1001"),
+            "Desconectado"
         );
         m.apply(&reg(true), t0);
         assert_eq!(
