@@ -123,7 +123,8 @@ FreePBX 17 (ISO oficial, Debian 12, Asterisk 22) em VM KVM com rede NAT padrão 
 - [x] Transferência assistida (2001 fala com 2002, consulta 2003, `transferir-com`): o FreePBX aceitou o REFER (`200 OK (final)`), o 2001 saiu e 2002 e 2003 ficaram ligados entre si, com RTP nos dois sentidos (opus/48000)
 - [x] Transferência cega entre três ramais (2002 liga para 2001, que transfere para 2003): 2003 atende, 2002 segue na chamada (agora com o 2003) e o RTP flui (opus/48000)
 - [ ] O que o outro lado mostra ao receber hold: o log do CLI não mostra nada (e não verificamos com telefone real)
-- [ ] BLF e caixa postal (`*97`): ainda não rodados contra o FreePBX
+- [x] BLF (`--watch`): o FreePBX cria os hints dos ramais sozinho; a sequência vista foi `livre → tocando → em chamada → livre`
+- [ ] Caixa postal (MWI e `*97`): o voicemail vem **desligado** nos ramais novos do FreePBX (`*2001` deu `404 Not Found`). Precisa ligar em Ramais → 2001 → aba "Correio de Voz" → Enable = Yes (e uma senha) + Apply Config; só então dá para testar o aviso de recado
 - [ ] Áudio real com headset e supressão de ruído
 
 Notas do que se aprendeu na 5A:
