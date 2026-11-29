@@ -2,7 +2,9 @@
 //! passado de fora), para ser testado sem janela, sem rede e sem PJSIP.
 
 use crate::backend::BackendEvent;
+use crate::quality::QualityMonitor;
 use pjsua::{BuddyState, CallId, CallState, Event, MediaStatus, MwiSummary, ReconnectCause};
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,7 +100,7 @@ pub enum Notice {
     Error(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CallModel {
     pub registration: Registration,
     /// Todas as chamadas vivas, da mais antiga para a mais nova.
@@ -108,6 +110,10 @@ pub struct CallModel {
     pub mwi: MwiSummary,
     /// Estado (BLF) dos ramais monitorados, por número.
     pub buddies: Vec<(String, BuddyState)>,
+    /// Qualidade do áudio das chamadas vivas.
+    quality: HashMap<CallId, QualityMonitor>,
+    /// Qualidade da última chamada encerrada (para o resumo depois de desligar).
+    last_ended_quality: Option<(CallId, QualityMonitor)>,
 }
 
 /// Limite de chamadas simultâneas na interface (o PJSIP está configurado para 8).
@@ -167,6 +173,8 @@ impl CallModel {
             muted: false,
             mwi: MwiSummary::default(),
             buddies: Vec::new(),
+            quality: HashMap::new(),
+            last_ended_quality: None,
         }
     }
 
@@ -188,6 +196,19 @@ impl CallModel {
         self.registration == Registration::Registered
             && self.calls.len() < MAX_CALLS
             && self.current().is_some_and(CallInfo::is_connected)
+    }
+
+    /// Qualidade do áudio de uma chamada viva (`None` até a primeira leitura).
+    pub fn quality(&self, id: CallId) -> Option<&QualityMonitor> {
+        self.quality.get(&id)
+    }
+
+    /// Qualidade da última chamada encerrada, se chegou a ser medida.
+    pub fn last_ended_quality(&self, id: CallId) -> Option<&QualityMonitor> {
+        self.last_ended_quality
+            .as_ref()
+            .filter(|(call, _)| *call == id)
+            .map(|(_, q)| q)
     }
 
     /// A chamada em foco na tela: a primeira que não está em espera nem tocando como
@@ -260,6 +281,11 @@ impl CallModel {
                     CallState::Calling,
                 )),
             },
+            BackendEvent::Stats { call_id, stats } => {
+                if self.calls.iter().any(|c| c.id == *call_id) {
+                    self.quality.entry(*call_id).or_default().record(stats);
+                }
+            }
             BackendEvent::Sip(sip) => self.apply_sip(sip, now, &mut notices),
         }
         notices
@@ -340,6 +366,9 @@ impl CallModel {
                 if *state == CallState::Disconnected {
                     if let Some(i) = self.calls.iter().position(|c| c.id == *call_id) {
                         let c = self.calls.remove(i);
+                        if let Some(q) = self.quality.remove(&c.id) {
+                            self.last_ended_quality = Some((c.id, q));
+                        }
                         let reason = if reason.is_empty() {
                             status_text(*status_code)
                         } else {
@@ -1039,5 +1068,47 @@ mod tests {
         assert!(m.apply(&mwi(1, 0), now).is_empty());
         assert!(m.apply(&mwi(0, 1), now).is_empty());
         assert!(!m.mwi.waiting);
+    }
+
+    #[test]
+    fn quality_follows_the_call_and_survives_hangup_as_summary() {
+        let t0 = Instant::now();
+        let mut m = CallModel::new();
+        m.apply(
+            &BackendEvent::CallPlaced {
+                call_id: 5,
+                target: "1002".into(),
+            },
+            t0,
+        );
+        let stats = |secs: u32| BackendEvent::Stats {
+            call_id: 5,
+            stats: pjsua::CallStats {
+                rx_packets: 50 * secs,
+                tx_packets: 50 * secs,
+                rtt_ms: Some(25.0),
+                ..Default::default()
+            },
+        };
+        assert!(m.quality(5).is_none());
+        m.apply(&stats(2), t0);
+        m.apply(&stats(4), t0);
+        assert_eq!(m.quality(5).unwrap().points().len(), 2);
+
+        // leitura de uma chamada que não existe (já desligou): ignorada
+        m.apply(
+            &BackendEvent::Stats {
+                call_id: 99,
+                stats: Default::default(),
+            },
+            t0,
+        );
+        assert!(m.quality(99).is_none());
+
+        m.apply(&state(5, CallState::Disconnected, 200, "OK"), t0);
+        assert!(m.quality(5).is_none());
+        let q = m.last_ended_quality(5).expect("resumo guardado");
+        assert_eq!(q.summary().unwrap().samples, 2);
+        assert!(m.last_ended_quality(6).is_none());
     }
 }

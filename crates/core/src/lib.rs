@@ -3,10 +3,12 @@
 pub mod backend;
 pub mod call_model;
 pub mod config;
+pub mod quality;
 pub mod reconnect;
 pub mod secrets;
 pub mod session;
 pub mod store;
+pub mod wifi;
 
 pub use backend::{Backend, BackendEvent, Command};
 pub use call_model::{
@@ -14,5 +16,6 @@ pub use call_model::{
     registration_text, transfer_completed, CallInfo, CallModel, Direction, Notice, Registration,
 };
 pub use config::{Config, ConfigError, EchoCanceller};
-pub use pjsua::{AudioDevice, BuddyState, CallId, Event, MwiSummary, ReconnectCause};
+pub use pjsua::{AudioDevice, BuddyState, CallId, CallStats, Event, MwiSummary, ReconnectCause};
+pub use quality::{fmt_decimal, fmt_ms, Cause, QualityMonitor, Rating, Summary};
 pub use session::{enumerate_audio_devices, Session, SessionError, SessionOptions};

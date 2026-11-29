@@ -1,5 +1,7 @@
 //! Janela principal: estado (CallModel) → widgets. Toda a lógica de estado fica no `core`.
 
+mod quality;
+
 use crate::settings::{self, SavedSettings, SettingsHandle};
 use adw::prelude::*;
 use alolinux_core::secrets::{
@@ -39,6 +41,8 @@ struct Widgets {
     avatar: adw::Avatar,
     peer: gtk::Label,
     state: gtk::Label,
+    /// Qualidade do áudio, na barra de título (aparece com a conversa em andamento).
+    quality_button: gtk::Button,
     reg_label_call: gtk::Label,
     in_call_controls: gtk::Box,
     incoming_controls: gtk::Box,
@@ -820,7 +824,16 @@ impl App {
                 Notice::CallEnded { call_id, .. } => {
                     self.app.withdraw_notification(NOTIFICATION_ID);
                     let declined = self.declined.take() == Some(call_id);
-                    if let Some(text) = call_ended_text(&n, declined) {
+                    if let Some(mut text) = call_ended_text(&n, declined) {
+                        let quality = self
+                            .model
+                            .borrow()
+                            .last_ended_quality(call_id)
+                            .and_then(|q| q.summary())
+                            .and_then(|s| s.ended_text());
+                        if let Some(quality) = quality {
+                            text = format!("{text} • {quality}");
+                        }
                         self.toast(&text);
                     }
                     self.record_history(&n, declined);
@@ -961,6 +974,7 @@ impl App {
     }
 
     fn render_call_state(&self) {
+        self.render_quality();
         let m = self.model.borrow();
         if let Some(c) = m.current() {
             self.w.state.set_text(&call_state_text(c, Instant::now()));
@@ -975,6 +989,15 @@ impl App {
         let w = &self.w;
 
         let weak = Rc::downgrade(self);
+        w.quality_button.connect_clicked(glib::clone!(
+            #[strong]
+            weak,
+            move |_| {
+                if let Some(a) = weak.upgrade() {
+                    a.show_current_quality();
+                }
+            }
+        ));
         w.dial_button.connect_clicked(glib::clone!(
             #[strong]
             weak,
@@ -1357,6 +1380,12 @@ fn build_widgets(application: &adw::Application) -> Widgets {
     peer.add_css_class("call-peer");
     let state = gtk::Label::builder().build();
     state.add_css_class("call-state");
+    // Fica na barra de título (só durante a conversa): na tela não desloca nenhum botão.
+    let quality_button = gtk::Button::builder()
+        .visible(false)
+        .icon_name("network-cellular-signal-good-symbolic")
+        .build();
+    quality_button.add_css_class("flat");
 
     let mute_button = gtk::ToggleButton::builder()
         .icon_name("microphone-disabled-symbolic")
@@ -1497,6 +1526,7 @@ fn build_widgets(application: &adw::Application) -> Widgets {
         .tooltip_text("Menu")
         .build();
     header.pack_end(&menu_button);
+    header.pack_start(&quality_button);
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
     toolbar.set_content(Some(&stack));
@@ -1522,6 +1552,7 @@ fn build_widgets(application: &adw::Application) -> Widgets {
         avatar,
         peer,
         state,
+        quality_button,
         reg_label_call,
         in_call_controls,
         incoming_controls,

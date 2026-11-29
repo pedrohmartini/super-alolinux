@@ -127,8 +127,27 @@ pub struct Summary {
     pub samples: usize,
 }
 
+impl Summary {
+    /// Nota da chamada inteira (pela média do MOS).
+    pub fn rating(&self) -> Rating {
+        Rating::from_mos(self.mos_avg)
+    }
+
+    /// Frase para o aviso de fim de chamada, ou `None` se a chamada foi curta demais para
+    /// ter medida confiável (menos de 3 leituras = 6 s).
+    pub fn ended_text(&self) -> Option<String> {
+        (self.samples >= 3).then(|| {
+            format!(
+                "qualidade {}, perda {} %",
+                self.rating().label().to_lowercase(),
+                fmt_decimal(self.loss_pct)
+            )
+        })
+    }
+}
+
 /// Histórico de qualidade de uma chamada.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct QualityMonitor {
     points: VecDeque<Point>,
     /// Contadores acumulados da leitura anterior (para achar o que mudou no intervalo).
@@ -149,7 +168,7 @@ pub struct QualityMonitor {
     srtp: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Counters {
     rx_packets: u32,
     tx_packets: u32,
@@ -192,9 +211,17 @@ impl QualityMonitor {
         self.received += rx_new + tx_new;
         self.lost += lost_new;
 
+        // O jitter do RFC 3550 parte de um valor arbitrário e só se acomoda depois de algumas
+        // centenas de pacotes: a primeira leitura chegou a dar 23 s numa chamada local. Ela
+        // serve de aquecimento e não entra com jitter.
+        let jitter_ms = if self.n == 0 {
+            0.0
+        } else {
+            s.rx_jitter_ms.max(s.tx_jitter_ms)
+        };
         let point = Point {
             rtt_ms: s.rtt_ms,
-            jitter_ms: s.rx_jitter_ms.max(s.tx_jitter_ms),
+            jitter_ms,
             loss_pct,
         };
         if self.points.len() == MAX_POINTS {
@@ -248,7 +275,8 @@ impl QualityMonitor {
     /// Situação nos últimos 30 s: a nota vem da **média** de perda, RTT e jitter da janela
     /// (um pico isolado não derruba a nota; uma piora que se mantém, sim).
     pub fn rating(&self) -> Option<Rating> {
-        self.window().map(|(point, _)| Rating::from_mos(point.mos()))
+        self.window()
+            .map(|(point, _)| Rating::from_mos(point.mos()))
     }
 
     /// Principal causa de a situação atual não ser "Excelente" (`None` se está tudo bem).
@@ -292,6 +320,16 @@ impl QualityMonitor {
         ))
     }
 
+    /// Frase curta para a tela de chamada: `Qualidade: Boa`, ou, quando a nota não é máxima,
+    /// `Qualidade: Regular (perda de pacotes)`. `None` antes da primeira leitura.
+    pub fn headline(&self) -> Option<String> {
+        let rating = self.rating()?;
+        Some(match self.cause() {
+            Some(cause) => format!("Qualidade: {} ({})", rating.label(), cause.label()),
+            None => format!("Qualidade: {}", rating.label()),
+        })
+    }
+
     /// Resumo da chamada inteira (`None` se nada foi medido).
     pub fn summary(&self) -> Option<Summary> {
         if self.n == 0 {
@@ -313,6 +351,20 @@ impl QualityMonitor {
             worst: Rating::from_mos(self.worst_mos.unwrap_or(4.4)),
             samples: self.n,
         })
+    }
+}
+
+/// Número com uma casa decimal e vírgula (pt-BR).
+pub fn fmt_decimal(v: f64) -> String {
+    format!("{v:.1}").replace('.', ",")
+}
+
+/// Milissegundos para a tela: `32 ms`, ou `0,8 ms` quando for muito pequeno.
+pub fn fmt_ms(v: f64) -> String {
+    if v < 10.0 {
+        format!("{} ms", fmt_decimal(v))
+    } else {
+        format!("{} ms", v.round() as i64)
     }
 }
 
@@ -345,10 +397,13 @@ mod tests {
         assert!(mos(400.0, 0.0) < mos(150.0, 0.0));
         // Piso.
         assert_eq!(mos(2000.0, 80.0), 1.0);
-        // Valores de referência do modelo E: 5 % de perda ≈ 3,5 a 3,7; 20 % é ruim.
+        // Valores de referência do modelo E (G.711): 5 % de perda ≈ 3,9; 10 % ≈ 3,4; 20 % < 3.
         let five = mos(40.0, 5.0);
-        assert!((3.3..3.9).contains(&five), "{five}");
-        assert!(mos(40.0, 20.0) < 2.5);
+        assert!((3.7..4.0).contains(&five), "{five}");
+        assert!((3.2..3.6).contains(&mos(40.0, 10.0)));
+        assert!(mos(40.0, 20.0) < 3.0);
+        // 400 ms de atraso de um sentido já incomoda a conversa.
+        assert!(mos(400.0, 0.0) < 3.1);
     }
 
     #[test]
@@ -412,7 +467,7 @@ mod tests {
         let mut m = QualityMonitor::new();
         let mut lost = 0;
         for i in 1..=10 {
-            lost += 10; // ~5 % por leitura, sustentado
+            lost += 25; // ~11 % por leitura, sustentado
             m.record(&stats(i * 2, lost, Some(30.0), 3.0));
         }
         assert!(m.rating().unwrap() >= Rating::Fair);
@@ -463,6 +518,58 @@ mod tests {
         }
         assert_eq!(m.points().len(), MAX_POINTS);
         assert_eq!(m.summary().unwrap().samples, MAX_POINTS + 50);
+    }
+
+    #[test]
+    fn first_jitter_reading_is_ignored_as_warm_up() {
+        let mut m = QualityMonitor::new();
+        m.record(&stats(2, 0, None, 23_568.0)); // valor real visto no primeiro sample
+        m.record(&stats(4, 0, None, 37.5));
+        let pts: Vec<_> = m.points().collect();
+        assert_eq!(pts[0].jitter_ms, 0.0);
+        assert_eq!(pts[1].jitter_ms, 37.5);
+        assert_eq!(m.summary().unwrap().jitter_max_ms, 37.5);
+        assert_eq!(m.rating(), Some(Rating::Excellent));
+    }
+
+    #[test]
+    fn headline_names_the_cause_only_when_not_excellent() {
+        let mut m = QualityMonitor::new();
+        assert_eq!(m.headline(), None);
+        for i in 1..=4 {
+            m.record(&stats(i * 2, 0, Some(20.0), 2.0));
+        }
+        assert_eq!(m.headline().as_deref(), Some("Qualidade: Excelente"));
+
+        let mut m = QualityMonitor::new();
+        for i in 1..=5 {
+            m.record(&stats(i * 2, 0, Some(700.0), 3.0));
+        }
+        let h = m.headline().unwrap();
+        assert!(
+            h.starts_with("Qualidade: ") && h.ends_with("(latência alta)"),
+            "{h}"
+        );
+    }
+
+    #[test]
+    fn ended_text_needs_enough_samples() {
+        let mut m = QualityMonitor::new();
+        m.record(&stats(2, 0, Some(20.0), 2.0));
+        m.record(&stats(4, 0, Some(20.0), 2.0));
+        assert_eq!(m.summary().unwrap().ended_text(), None);
+        m.record(&stats(6, 0, Some(20.0), 2.0));
+        assert_eq!(
+            m.summary().unwrap().ended_text().as_deref(),
+            Some("qualidade excelente, perda 0,0 %")
+        );
+    }
+
+    #[test]
+    fn number_formatting_is_pt_br() {
+        assert_eq!(fmt_decimal(2.76), "2,8");
+        assert_eq!(fmt_ms(0.84), "0,8 ms");
+        assert_eq!(fmt_ms(31.6), "32 ms");
     }
 
     #[test]

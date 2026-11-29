@@ -1,0 +1,28 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: super-alolinux
+Source: https://github.com/pedrohmartini/super-alolinux
+
+Files: *
+Copyright: 2026 Pedro Martini
+License: GPL-2+
+
+Files: data/icons/*
+Copyright: Google LLC (Material Design Icons, monofone); 2026 Pedro Martini (arte)
+License: Apache-2.0
+
+Files: PJSIP (embutido no binário)
+Copyright: Teluu Inc.
+License: GPL-2+
+ O PJSIP (pjproject) é distribuído sob GPL-2.0-or-later, o que exige esta licença
+ para o programa.
+
+License: GPL-2+
+ Este programa é software livre; você pode redistribuí-lo e/ou modificá-lo sob os
+ termos da Licença Pública Geral GNU, conforme publicada pela Free Software
+ Foundation; na versão 2 da Licença, ou (a seu critério) qualquer versão posterior.
+ .
+ Na instalação do Debian/Ubuntu, o texto completo está em
+ /usr/share/common-licenses/GPL-2.
+
+License: Apache-2.0
+ O texto completo está em /usr/share/common-licenses/Apache-2.0.

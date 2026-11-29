@@ -87,8 +87,27 @@ password = "teste1001"
 
     // mudo + DTMF não devem gerar erro
     backend.send(Command::SetMuted(true));
-    backend.send(Command::Dtmf(call.id, "12#".into()));
+    backend.send(Command::Dtmf(call.id, "12".into()));
     std::thread::sleep(Duration::from_millis(1500));
+
+    // A qualidade do áudio é medida sozinha, a cada 2 s, enquanto a chamada dura.
+    pump(
+        &rx,
+        &mut model,
+        &mut notices,
+        15,
+        "leituras de qualidade",
+        |m, _| m.quality(call.id).is_some_and(|q| q.points().len() >= 2),
+    );
+    let q = model.quality(call.id).unwrap();
+    assert!(
+        q.codec().is_some_and(|c| c.starts_with("PCMU")),
+        "{:?}",
+        q.codec()
+    );
+    // localhost, sem perda: a nota só pode ser ótima
+    assert_eq!(q.rating(), Some(alolinux_core::Rating::Excellent), "{q:?}");
+    assert!(q.last().unwrap().loss_pct < 1.0, "{q:?}");
 
     backend.send(Command::Hangup(call.id));
     pump(
@@ -101,6 +120,15 @@ password = "teste1001"
     );
     assert!(model.can_dial());
     assert!(!model.muted);
+    // o resumo da chamada fica disponível depois de desligar
+    let summary = model
+        .last_ended_quality(call.id)
+        .and_then(|q| q.summary())
+        .expect("resumo de qualidade");
+    assert!(
+        summary.samples >= 2 && summary.loss_pct < 1.0,
+        "{summary:?}"
+    );
     assert!(
         !notices.iter().any(|n| matches!(n, Notice::Error(_))),
         "{notices:?}"

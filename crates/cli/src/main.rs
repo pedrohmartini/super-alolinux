@@ -292,10 +292,14 @@ struct State {
 fn print_stats(session: &Session, call: CallId) {
     match session.stats(call) {
         Some(s) => println!(
-            "[stats] chamada={call} rx_pkts={} tx_pkts={} rx_perdidos={} codec={} srtp={}",
+            "[stats] chamada={call} rx_pkts={} tx_pkts={} rx_perdidos={} tx_perdidos={} rtt={} jitter_rx={:.1}ms jitter_tx={:.1}ms codec={} srtp={}",
             s.rx_packets,
             s.tx_packets,
             s.rx_lost,
+            s.tx_lost,
+            s.rtt_ms.map_or("?".to_string(), |r| format!("{r:.1}ms")),
+            s.rx_jitter_ms,
+            s.tx_jitter_ms,
             s.codec.as_deref().unwrap_or("?"),
             s.srtp.as_deref().unwrap_or("não")
         ),

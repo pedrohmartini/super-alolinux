@@ -4,8 +4,10 @@
 use crate::config::Config;
 use crate::session::{Session, SessionOptions};
 use pjsua::{AudioDevice, CallId, CallState, Event};
-use std::sync::mpsc::{channel, Sender};
+use std::collections::HashSet;
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -27,7 +29,7 @@ pub enum Command {
     Watch(Vec<String>),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum BackendEvent {
     /// Sessão SIP iniciada (o registro no servidor chega depois, como `Sip(Registration)`).
     Started,
@@ -39,6 +41,12 @@ pub enum BackendEvent {
     CallPlaced {
         call_id: CallId,
         target: String,
+    },
+    /// Estatísticas de áudio de uma chamada em andamento (a cada
+    /// [`quality::SAMPLE_INTERVAL_SECS`](crate::quality::SAMPLE_INTERVAL_SECS) segundos).
+    Stats {
+        call_id: CallId,
+        stats: pjsua::CallStats,
     },
     /// Falha de um comando (mensagem pronta para o usuário).
     Error(String),
@@ -88,10 +96,41 @@ impl Backend {
                     on_event(BackendEvent::AudioDevices(devices));
                 }
                 let mut watched: Vec<(String, pjsua::BuddyId)> = Vec::new();
-                while let Ok(msg) = rx.recv() {
+                // Chamadas com conversa em andamento, para medir a qualidade do áudio.
+                let mut talking: HashSet<CallId> = HashSet::new();
+                let interval = Duration::from_secs(crate::quality::SAMPLE_INTERVAL_SECS);
+                let mut next_sample = Instant::now() + interval;
+                loop {
+                    let msg = match rx
+                        .recv_timeout(next_sample.saturating_duration_since(Instant::now()))
+                    {
+                        Ok(msg) => Some(msg),
+                        Err(RecvTimeoutError::Timeout) => None,
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    };
+                    if Instant::now() >= next_sample {
+                        next_sample = Instant::now() + interval;
+                        for &call_id in &talking {
+                            if let Some(stats) = session.stats(call_id) {
+                                on_event(BackendEvent::Stats { call_id, stats });
+                            }
+                        }
+                    }
+                    let Some(msg) = msg else { continue };
                     match msg {
                         Msg::Shutdown => break,
                         Msg::Ev(ev) => {
+                            if let Event::CallState { call_id, state, .. } = &ev {
+                                match state {
+                                    CallState::Confirmed => {
+                                        talking.insert(*call_id);
+                                    }
+                                    CallState::Disconnected => {
+                                        talking.remove(call_id);
+                                    }
+                                    _ => {}
+                                }
+                            }
                             // O mudo é global no pjsua: volta ao normal quando a chamada termina.
                             if let Event::CallState {
                                 state: CallState::Disconnected,
