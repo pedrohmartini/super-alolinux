@@ -2,6 +2,7 @@
 # Instala o .deb de dist/ em containers limpos das plataformas-alvo e confere que os
 # programas abrem (bibliotecas resolvidas, interface sobe em X virtual).
 # Uso: scripts/test-deb.sh [imagem...]   (padrão: ubuntu:24.04 ubuntu:26.04 debian:testing)
+# UBUNTU_MIRROR=<url> troca o espelho do Ubuntu (ver build-deb.sh).
 set -uo pipefail
 cd "$(dirname "$0")/.."
 DEB=$(ls -t dist/super-alolinux_*_amd64.deb | head -1)
@@ -10,9 +11,15 @@ images=("$@")
 fail=0
 for img in "${images[@]}"; do
   echo "=== $img"
-  if docker run --rm -v "$PWD/$DEB:/pkg.deb:ro" "$img" bash -euc '
+  if docker run --rm -v "$PWD/$DEB:/pkg.deb:ro" \
+      -e UBUNTU_MIRROR="${UBUNTU_MIRROR:-}" "$img" bash -euc '
       export DEBIAN_FRONTEND=noninteractive
-      apt-get update -qq
+      if [ -n "$UBUNTU_MIRROR" ]; then
+        for f in /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources; do
+          [ ! -f "$f" ] || sed -Ei "s#http://(archive|security)\.ubuntu\.com/ubuntu/?#$UBUNTU_MIRROR#g" "$f"
+        done
+      fi
+      apt-get update -qq -o APT::Update::Error-Mode=any
       apt-get install -y -qq --no-install-recommends /pkg.deb xvfb xauth dbus-x11 >/dev/null
       echo "instalado: $(dpkg-query -W -f="\${Version}" super-alolinux)"
       alolinux --version
