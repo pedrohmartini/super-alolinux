@@ -12,7 +12,7 @@ Roteiro de desenvolvimento: [ROTEIRO.md](ROTEIRO.md) — leia antes de começar 
 - **Interface:** CLI na fase 2, **GTK4** (`gtk4-rs`) na fase 4.
 - **Áudio:** o pjproject 2.18 só tem backend **ALSA** no Linux (não existe backend PulseAudio nativo). "ALSA × Pulse" = escolha do **dispositivo ALSA**: `hw:`/`plughw:` (direto no hardware) ou `default`/`pulse`/`pipewire` (via servidor de som). O usuário tem melhor supressão de ruído com ALSA direto no Linphone, então a seleção de dispositivo é de primeira classe.
 - **Servidor de teste:** Asterisk + PJSIP em Docker (dia a dia) e FreePBX real em VM KVM/QEMU (validação final).
-- **Plataformas-alvo:** Debian testing (desenvolvimento), Ubuntu 24.04 e Ubuntu 26.04. Não usar nada que exija toolchain/libs mais novas do que as disponíveis nelas sem checar.
+- **Plataformas-alvo:** Ubuntu 24.04 e 26.04, Linux Mint 22, Debian 13 e testing. Não usar nada que exija toolchain/libs mais novas do que as disponíveis nelas sem checar.
 - **Idioma:** código e identificadores em inglês; documentação, mensagens de commit e interface voltada ao usuário em português (pt-BR).
 
 ## Estrutura do workspace
@@ -57,11 +57,16 @@ cargo test -p alolinux-cli --test e2e -- --ignored --test-threads=1   # e2e (exi
 scripts/ui-smoke.sh   # teste de fumaça da interface em X virtual (exige o Asterisk)
 scripts/background-smoke.sh   # segundo plano, bandeja e --background em X virtual (exige o Asterisk)
 scripts/test-distros.sh   # build limpo em Ubuntu 24.04/26.04 e Debian testing (~6 min)
-scripts/build-deb.sh      # gera dist/super-alolinux_<versão>_amd64.deb (compila em Ubuntu 24.04)
-scripts/test-deb.sh       # instala o .deb em Ubuntu 24.04/26.04 e Debian testing e abre a janela
+./gerar-deb.sh            # gera e testa o .deb nos 5 alvos (Docker) → dist/
 ```
 
 Dependências de sistema (Debian/Ubuntu): `build-essential pkg-config libclang-dev libopus-dev libssl-dev libasound2-dev uuid-dev libgtk-4-dev libadwaita-1-dev`. SRTP e Speex vêm embutidos no pjproject.
+
+## Pacote .deb
+
+- Gerado **somente** por `./gerar-deb.sh`: compila em Ubuntu 24.04, instala e abre a janela em Ubuntu 24.04 e 26.04, Mint 22.3, Debian 13 e testing, e só então grava em `dist/` (os anteriores vão para `dist/antigos/`). Não criar outro caminho de empacotamento nem gerar o pacote no host (um pacote do host já falhou no Mint por exigir glibc mais nova).
+- `gerar-deb.sh` e `empacotamento/` (`Dockerfile`, `montar.sh`, `testar.sh`) são iguais aos do Super RDP (`../Super RDP`): ao mudar em um, copiar para o outro. O que é deste projeto fica em `empacotamento/projeto.conf`. Esses arquivos usam nomes em português por serem compartilhados.
+- Quem usou `scripts/dev-desktop.sh install` deve rodar `scripts/dev-desktop.sh remove` antes de usar o pacote instalado (o atalho de desenvolvimento esconde o do pacote).
 
 ## Convenções
 
