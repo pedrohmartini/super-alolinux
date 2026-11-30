@@ -1,4 +1,4 @@
-//! Histórico de chamadas e favoritos: arquivos TOML pequenos, gravados de forma atômica.
+//! Histórico de chamadas e gravação atômica dos arquivos TOML pequenos do usuário.
 //! Dados do usuário (não são segredos), mas ficam com permissão 0600 por privacidade.
 
 use crate::call_model::{Direction, Notice};
@@ -34,22 +34,10 @@ pub struct HistoryEntry {
     pub duration_secs: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Favorite {
-    pub name: String,
-    pub number: String,
-}
-
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct History {
     #[serde(default)]
     pub entries: Vec<HistoryEntry>,
-}
-
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Favorites {
-    #[serde(default)]
-    pub entries: Vec<Favorite>,
 }
 
 impl HistoryEntry {
@@ -108,32 +96,6 @@ impl History {
     }
 }
 
-impl Favorites {
-    /// Adiciona ou atualiza o nome de um número já existente.
-    pub fn add(&mut self, name: &str, number: &str) {
-        let (name, number) = (name.trim(), number.trim());
-        if number.is_empty() {
-            return;
-        }
-        let name = if name.is_empty() { number } else { name };
-        match self.entries.iter_mut().find(|f| f.number == number) {
-            Some(f) => f.name = name.to_string(),
-            None => self.entries.push(Favorite {
-                name: name.to_string(),
-                number: number.to_string(),
-            }),
-        }
-    }
-
-    pub fn remove(&mut self, number: &str) {
-        self.entries.retain(|f| f.number != number);
-    }
-
-    pub fn contains(&self, number: &str) -> bool {
-        self.entries.iter().any(|f| f.number == number)
-    }
-}
-
 /// Lê um arquivo TOML; arquivo ausente ou corrompido vira o valor padrão (vazio).
 pub fn load<T: Default + for<'de> Deserialize<'de>>(path: &Path) -> T {
     std::fs::read_to_string(path)
@@ -177,11 +139,6 @@ pub fn data_dir() -> Option<PathBuf> {
 
 pub fn history_path() -> Option<PathBuf> {
     data_dir().map(|d| d.join("history.toml"))
-}
-
-/// Favoritos ficam ao lado do `config.toml`.
-pub fn favorites_path(config_path: &Path) -> Option<PathBuf> {
-    config_path.parent().map(|d| d.join("favorites.toml"))
 }
 
 #[cfg(test)]
@@ -254,21 +211,6 @@ mod tests {
     }
 
     #[test]
-    fn favorites_add_update_remove() {
-        let mut f = Favorites::default();
-        f.add("  Maria ", " 1002 ");
-        f.add("", "1003");
-        f.add("Maria Souza", "1002"); // mesmo número: só renomeia
-        f.add("x", "  "); // sem número: ignora
-        assert_eq!(f.entries.len(), 2);
-        assert_eq!(f.entries[0].name, "Maria Souza");
-        assert_eq!(f.entries[1].name, "1003");
-        assert!(f.contains("1002"));
-        f.remove("1002");
-        assert!(!f.contains("1002"));
-    }
-
-    #[test]
     fn save_and_load_round_trip_privately() {
         let dir = tmp("rt");
         let path = dir.join("sub/history.toml");
@@ -296,11 +238,11 @@ mod tests {
     fn missing_or_corrupt_files_become_empty() {
         let dir = tmp("bad");
         std::fs::create_dir_all(&dir).unwrap();
-        let none: Favorites = load(&dir.join("nao-existe.toml"));
+        let none: History = load(&dir.join("nao-existe.toml"));
         assert!(none.entries.is_empty());
-        let bad = dir.join("favorites.toml");
+        let bad = dir.join("history.toml");
         std::fs::write(&bad, "isto não é [toml").unwrap();
-        let f: Favorites = load(&bad);
+        let f: History = load(&bad);
         assert!(f.entries.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }

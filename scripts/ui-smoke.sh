@@ -155,14 +155,16 @@ check "1001 saiu da chamada" bash -c "! echo '$chans' | grep -q 'PJSIP/1001-'"
 shot 17-after-transfer
 click 372 28; sleep 2
 
-echo "== H) recentes e favoritos"
+echo "== H) recentes, contatos e favoritos"
 GDK_BACKEND=x11 GSK_RENDERER=cairo LIBGL_ALWAYS_SOFTWARE=1 ALOLINUX_PASSWORD=teste1001 \
   dbus-run-session -- "$GUI" --config "$TMP/1001.toml" --null-audio > "$TMP/gui5.log" 2>&1 &
 sleep 5
-click 200 745; sleep 1; shot 18-recents
-click 312 136; sleep 1; shot 19-after-star
-click 302 745; sleep 1; shot 20-favorites
-check "favorito gravado" test -s "$TMP/favorites.toml"
+click 155 712; sleep 1; shot 18-recents
+click 312 135; sleep 1                              # estrela de número sem contato: abre o cadastro
+xdotool type --delay 60 "Contato Teste"; xdotool key Return
+sleep 1; shot 19-after-star
+click 245 712; sleep 1; shot 20-favorites
+check "favorito gravado" grep -q 'favorite = true' "$TMP/contacts.toml"
 sleep 2
 check "BLF: o favorito virou assinatura 'dialog' no Asterisk" bash -c "docker exec alolinux-asterisk asterisk -rx 'pjsip show subscriptions inbound' | grep -q '/dialog'"
 click 372 28; sleep 2

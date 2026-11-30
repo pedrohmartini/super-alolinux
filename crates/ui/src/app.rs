@@ -1,18 +1,20 @@
 //! Janela principal: estado (CallModel) → widgets. Toda a lógica de estado fica no `core`.
 
+mod contacts;
 mod quality;
 
 use crate::background::{self, Background, TrayEvent};
 use crate::settings::{self, SavedSettings, SettingsHandle};
 use adw::prelude::*;
+use alolinux_core::contacts::{contacts_path, Contacts};
 use alolinux_core::secrets::{
     apply_saved_settings as settings_store, secret_key, SecretStore, SystemKeyring,
 };
-use alolinux_core::store::{self, Favorites, History, HistoryEntry};
+use alolinux_core::store::{self, History, HistoryEntry};
 use alolinux_core::{
     call_ended_text, call_state_text, enumerate_audio_devices, registration_text, AudioDevice,
-    Backend, BackendEvent, BuddyState, CallId, CallInfo, CallModel, Command, Config, Notice,
-    Registration, SessionOptions,
+    Backend, BackendEvent, CallId, CallInfo, CallModel, Command, Config, Notice, Registration,
+    SessionOptions,
 };
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
@@ -65,7 +67,9 @@ struct Widgets {
     transfer_button: gtk::Button,
     recents_list: gtk::ListBox,
     favorites_list: gtk::ListBox,
-    add_favorite_button: gtk::Button,
+    contacts_list: gtk::ListBox,
+    contacts_search: gtk::SearchEntry,
+    new_contact_button: gtk::Button,
     clear_history_button: gtk::Button,
     /// Aviso de chamada em espera (outra chamada tocando durante a conversa).
     waiting_box: gtk::Box,
@@ -141,9 +145,11 @@ pub struct App {
     /// Chamada recebida que o usuário acabou de recusar (para a frase do aviso).
     declined: Cell<Option<CallId>>,
     history: RefCell<History>,
-    favorites: RefCell<Favorites>,
+    contacts: RefCell<Contacts>,
     history_path: Option<PathBuf>,
-    favorites_path: Option<PathBuf>,
+    contacts_path: Option<PathBuf>,
+    /// O cadastro existe mas não pôde ser lido: nada é gravado por cima dele.
+    contacts_error: Option<String>,
     /// Ícone de bandeja (segundo plano).
     bg: Background,
     /// Mantém o processo vivo com a janela escondida; só `quit` o solta.
@@ -220,12 +226,9 @@ impl App {
         };
 
         let history_path = store::history_path();
-        let favorites_path = path.as_deref().and_then(store::favorites_path);
         let history = history_path.as_deref().map(store::load).unwrap_or_default();
-        let favorites = favorites_path
-            .as_deref()
-            .map(store::load)
-            .unwrap_or_default();
+        let contacts_path = path.as_deref().and_then(contacts_path);
+        let (contacts, contacts_error) = contacts::load(contacts_path.as_deref());
 
         let app = Rc::new(App {
             app: application.clone(),
@@ -245,9 +248,10 @@ impl App {
             offline: Cell::new(false),
             declined: Cell::new(None),
             history: RefCell::new(history),
-            favorites: RefCell::new(favorites),
+            contacts: RefCell::new(contacts),
             history_path,
-            favorites_path,
+            contacts_path,
+            contacts_error,
             bg,
             _hold: application.hold(),
             bg_status: RefCell::new(String::new()),
@@ -256,6 +260,9 @@ impl App {
         app.wire();
         app.apply_autostart();
         app.render_lists();
+        if let Some(e) = &app.contacts_error {
+            eprintln!("contatos: {e}");
+        }
         app.start_backend();
 
         // Eventos do backend → thread principal do GTK.
@@ -489,7 +496,7 @@ impl App {
         self.send(Command::Resume(id));
     }
 
-    // ------------------------------------------------- histórico e favoritos
+    // ------------------------------------------------------------- histórico
 
     fn record_history(&self, n: &Notice, declined: bool) {
         let when = std::time::SystemTime::now()
@@ -512,57 +519,6 @@ impl App {
             if let Err(e) = store::save(p, &*self.history.borrow()) {
                 self.toast(&format!("Não foi possível gravar o histórico: {e}"));
             }
-        }
-    }
-
-    fn save_favorites(&self) {
-        if let Some(p) = &self.favorites_path {
-            if let Err(e) = store::save(p, &*self.favorites.borrow()) {
-                self.toast(&format!("Não foi possível gravar os favoritos: {e}"));
-            }
-        }
-    }
-
-    /// Pede ao backend para monitorar (BLF) exatamente os ramais dos favoritos.
-    fn sync_watch(&self) {
-        let numbers = self
-            .favorites
-            .borrow()
-            .entries
-            .iter()
-            .map(|f| f.number.clone())
-            .collect();
-        self.send(Command::Watch(numbers));
-    }
-
-    fn add_favorite(&self, name: &str, number: &str) {
-        self.favorites.borrow_mut().add(name, number);
-        self.save_favorites();
-        self.sync_watch();
-        self.render_lists();
-    }
-
-    fn remove_favorite(&self, number: &str) {
-        self.favorites.borrow_mut().remove(number);
-        self.save_favorites();
-        self.sync_watch();
-        self.render_lists();
-    }
-
-    /// Estrela do histórico: favorita (com o nome mostrado) ou remove.
-    fn toggle_favorite(&self, number: &str) {
-        if self.favorites.borrow().contains(number) {
-            self.remove_favorite(number);
-        } else {
-            let name = self
-                .history
-                .borrow()
-                .entries
-                .iter()
-                .find(|e| e.number == number)
-                .map(|e| e.peer.clone())
-                .unwrap_or_default();
-            self.add_favorite(&name, number);
         }
     }
 
@@ -596,38 +552,9 @@ impl App {
         self.send(Command::Call(number.to_string()));
     }
 
-    fn add_favorite_dialog(self: &Rc<Self>) {
-        let name = gtk::Entry::builder().placeholder_text("Nome").build();
-        let number = number_entry();
-        number.set_activates_default(true);
-        let form = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(8)
-            .build();
-        form.append(&name);
-        form.append(&number);
-        let dialog = adw::AlertDialog::new(Some("Novo favorito"), None);
-        dialog.add_responses(&[("cancel", "Cancelar"), ("add", "Adicionar")]);
-        dialog.set_response_appearance("add", adw::ResponseAppearance::Suggested);
-        dialog.set_default_response(Some("add"));
-        dialog.set_close_response("cancel");
-        dialog.set_extra_child(Some(&form));
-        let focus = name.clone();
-        let weak = Rc::downgrade(self);
-        dialog.connect_response(None, move |_, response| {
-            if let (Some(a), "add") = (weak.upgrade(), response) {
-                a.add_favorite(&name.text(), &number.text());
-            }
-        });
-        dialog.present(Some(&self.w.window));
-        glib::idle_add_local_once(move || {
-            focus.grab_focus();
-        });
-    }
-
     fn render_lists(&self) {
         let w = &self.w;
-        let favorites = self.favorites.borrow();
+        let contacts = self.contacts.borrow();
         clear_list(&w.recents_list);
         for e in &self.history.borrow().entries {
             let when = glib::DateTime::from_unix_local(e.when as i64)
@@ -643,7 +570,9 @@ impl App {
                 );
             }
             let row = list_row(&e.peer, &format!("{sub} • {}", e.number));
-            let fav = favorites.contains(&e.number);
+            let fav = contacts
+                .find_by_number(&e.number)
+                .is_some_and(|c| c.favorite);
             row.add_suffix(&action_button(
                 if fav {
                     "starred-symbolic"
@@ -669,38 +598,9 @@ impl App {
         w.clear_history_button
             .set_sensitive(!self.history.borrow().entries.is_empty());
 
-        clear_list(&w.favorites_list);
-        for f in &favorites.entries {
-            let state = self.model.borrow().buddy_state(&f.number);
-            let (css, text) = match state {
-                Some(BuddyState::Idle) => ("success", "Livre"),
-                Some(BuddyState::Ringing) => ("warning", "Tocando"),
-                Some(BuddyState::Busy) => ("error", "Em chamada"),
-                Some(BuddyState::Unknown) | None => ("dim-label", ""),
-            };
-            let subtitle = if text.is_empty() {
-                f.number.clone()
-            } else {
-                format!("{} • {text}", f.number)
-            };
-            let row = list_row(&f.name, &subtitle);
-            let dot = gtk::Image::from_icon_name("media-record-symbolic");
-            dot.add_css_class(css);
-            row.add_prefix(&dot);
-            row.add_suffix(&action_button(
-                "user-trash-symbolic",
-                "Remover",
-                "app.remove-favorite",
-                &f.number,
-            ));
-            row.add_suffix(&action_button(
-                "call-start-symbolic",
-                "Ligar",
-                "app.call-number",
-                &f.number,
-            ));
-            w.favorites_list.append(&row);
-        }
+        drop(contacts);
+        self.render_favorites();
+        self.render_contacts();
     }
 
     fn hangup_call(&self, id: CallId) {
@@ -1384,9 +1284,13 @@ impl App {
         ));
 
         for (name, f) in [
-            ("call-number", App::dial_number as fn(&App, &str)),
+            (
+                "call-number",
+                (|a: &Rc<App>, n: &str| a.dial_number(n)) as fn(&Rc<App>, &str),
+            ),
             ("toggle-favorite", App::toggle_favorite),
-            ("remove-favorite", App::remove_favorite),
+            ("toggle-contact-favorite", App::toggle_contact_favorite),
+            ("edit-contact", App::edit_contact),
         ] {
             let action = gio::SimpleAction::new(name, Some(glib::VariantTy::STRING));
             let weak = Rc::downgrade(self);
@@ -1398,15 +1302,21 @@ impl App {
             });
             self.app.add_action(&action);
         }
-        w.add_favorite_button.connect_clicked(glib::clone!(
+        w.new_contact_button.connect_clicked(glib::clone!(
             #[strong]
             weak,
             move |_| {
                 if let Some(a) = weak.upgrade() {
-                    a.add_favorite_dialog();
+                    a.new_contact();
                 }
             }
         ));
+        let weak_search = Rc::downgrade(self);
+        w.contacts_search.connect_search_changed(move |_| {
+            if let Some(a) = weak_search.upgrade() {
+                a.render_contacts();
+            }
+        });
         w.clear_history_button.connect_clicked(glib::clone!(
             #[strong]
             weak,
@@ -1581,12 +1491,14 @@ fn action_button(icon: &str, tip: &str, action: &str, target: &str) -> gtk::Butt
     b
 }
 
-/// Página rolável com uma lista de cartões e um botão de ação no topo.
-fn list_page(top: &gtk::Button, list: &gtk::ListBox, empty: &str) -> gtk::Box {
+/// Página rolável com uma lista de cartões e, se houver, uma barra de ação no topo.
+fn list_page(top: Option<&gtk::Widget>, list: &gtk::ListBox, empty: &str) -> gtk::Box {
     list.add_css_class("boxed-list");
     list.set_selection_mode(gtk::SelectionMode::None);
     let placeholder = gtk::Label::builder()
         .label(empty)
+        .wrap(true)
+        .justify(gtk::Justification::Center)
         .margin_top(32)
         .margin_bottom(32)
         .build();
@@ -1600,7 +1512,9 @@ fn list_page(top: &gtk::Button, list: &gtk::ListBox, empty: &str) -> gtk::Box {
         .margin_start(12)
         .margin_end(12)
         .build();
-    inner.append(top);
+    if let Some(top) = top {
+        inner.append(top);
+    }
     inner.append(list);
     let scroll = gtk::ScrolledWindow::builder()
         .child(&inner)
@@ -1744,9 +1658,18 @@ fn build_widgets(application: &adw::Application) -> Widgets {
     let clear_history_button = gtk::Button::with_label("Limpar histórico");
     clear_history_button.add_css_class("flat");
     clear_history_button.set_halign(gtk::Align::End);
-    let add_favorite_button = gtk::Button::with_label("Adicionar favorito");
-    add_favorite_button.add_css_class("flat");
-    add_favorite_button.set_halign(gtk::Align::End);
+    let contacts_list = gtk::ListBox::new();
+    let contacts_search = gtk::SearchEntry::builder()
+        .placeholder_text("Buscar")
+        .hexpand(true)
+        .build();
+    let new_contact_button = gtk::Button::builder()
+        .icon_name("list-add-symbolic")
+        .tooltip_text("Novo contato")
+        .build();
+    let contacts_bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    contacts_bar.append(&contacts_search);
+    contacts_bar.append(&new_contact_button);
     let views = adw::ViewStack::new();
     views.add_titled_with_icon(
         &dial_page,
@@ -1756,7 +1679,7 @@ fn build_widgets(application: &adw::Application) -> Widgets {
     );
     views.add_titled_with_icon(
         &list_page(
-            &clear_history_button,
+            Some(clear_history_button.upcast_ref()),
             &recents_list,
             "Nenhuma chamada ainda",
         ),
@@ -1766,13 +1689,23 @@ fn build_widgets(application: &adw::Application) -> Widgets {
     );
     views.add_titled_with_icon(
         &list_page(
-            &add_favorite_button,
+            None,
             &favorites_list,
-            "Nenhum favorito ainda",
+            "Nenhum favorito ainda.\nMarque a estrela de um contato.",
         ),
         Some("favorites"),
         "Favoritos",
         "starred-symbolic",
+    );
+    views.add_titled_with_icon(
+        &list_page(
+            Some(contacts_bar.upcast_ref()),
+            &contacts_list,
+            "Nenhum contato",
+        ),
+        Some("contacts"),
+        "Contatos",
+        "avatar-default-symbolic",
     );
     views.set_vexpand(true);
     let switcher = adw::ViewSwitcherBar::new();
@@ -2023,7 +1956,9 @@ fn build_widgets(application: &adw::Application) -> Widgets {
         transfer_button,
         recents_list,
         favorites_list,
-        add_favorite_button,
+        contacts_list,
+        contacts_search,
+        new_contact_button,
         clear_history_button,
         waiting_box,
         waiting_label,
