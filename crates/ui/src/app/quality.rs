@@ -73,7 +73,7 @@ impl App {
             .calls
             .iter()
             .find(|c| c.id == call_id)
-            .map(|c| c.peer.clone())
+            .map(|c| self.call_name(c))
             .unwrap_or_default();
 
         // --- gráfico

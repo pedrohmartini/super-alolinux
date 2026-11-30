@@ -1,7 +1,7 @@
 //! Abas Favoritos e Contatos e o formulário de contato. As regras (validação, busca,
 //! comparação de números) ficam no `core::contacts`.
 
-use super::{action_button, clear_list, list_row, App};
+use super::{action_button, clear_list, list_page, list_row, App};
 use adw::prelude::*;
 use alolinux_core::contacts::{self, normalize, Contact, Contacts, NumberKind, PhoneNumber};
 use alolinux_core::{store, BuddyState, Command};
@@ -305,6 +305,7 @@ impl App {
         }
         self.sync_watch();
         self.render_lists();
+        self.render(); // a chamada em andamento passa a mostrar o nome novo
     }
 
     pub(super) fn toggle_contact_favorite(self: &Rc<Self>, id: &str) {
@@ -327,6 +328,11 @@ impl App {
             self.toggle_contact_favorite(&id.to_string());
             return;
         }
+        self.contact_dialog(self.unknown_contact(number, true));
+    }
+
+    /// Cadastro de um número do histórico, com o nome que o PBX enviou (se houver).
+    fn unknown_contact(&self, number: &str, favorite: bool) -> Contact {
         let name = self
             .history
             .borrow()
@@ -336,15 +342,112 @@ impl App {
             .map(|e| e.peer.clone())
             .filter(|peer| peer != number)
             .unwrap_or_default();
-        self.contact_dialog(Contact {
+        Contact {
             name,
-            favorite: true,
+            favorite,
             numbers: vec![PhoneNumber {
                 kind: NumberKind::guess(number),
                 number: number.to_string(),
             }],
             ..Contact::default()
+        }
+    }
+
+    /// "Salvar contato" em Recentes: criar um novo ou juntar o número a um existente.
+    pub(super) fn save_number_dialog(self: &Rc<Self>, number: &str) {
+        if !self.contacts_writable() {
+            return;
+        }
+        if self.contacts.borrow().entries.is_empty() {
+            self.contact_dialog(self.unknown_contact(number, false));
+            return;
+        }
+        let dialog = adw::Dialog::builder()
+            .title("Salvar contato")
+            .content_width(400)
+            .content_height(560)
+            .build();
+        let new = gtk::Button::with_label("Criar novo contato");
+        new.add_css_class("suggested-action");
+        new.add_css_class("pill");
+        new.set_halign(gtk::Align::Center);
+        let hint = gtk::Label::builder()
+            .label(format!("Ou adicione {number} a um contato:"))
+            .wrap(true)
+            .xalign(0.0)
+            .build();
+        let search = gtk::SearchEntry::builder()
+            .placeholder_text("Buscar")
+            .build();
+        let list = gtk::ListBox::new();
+        let page = list_page(None, &list, "Nenhum contato encontrado");
+        let top = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(12)
+            .margin_top(12)
+            .margin_start(12)
+            .margin_end(12)
+            .build();
+        top.append(&new);
+        top.append(&hint);
+        top.append(&search);
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        content.append(&top);
+        content.append(&page);
+        let toolbar = adw::ToolbarView::new();
+        toolbar.add_top_bar(&adw::HeaderBar::new());
+        toolbar.set_content(Some(&content));
+        dialog.set_child(Some(&toolbar));
+
+        let weak = Rc::downgrade(self);
+        let weak_dialog = dialog.downgrade();
+        let target = number.to_string();
+        new.connect_clicked(move |_| {
+            if let (Some(a), Some(d)) = (weak.upgrade(), weak_dialog.upgrade()) {
+                d.close();
+                a.contact_dialog(a.unknown_contact(&target, false));
+            }
         });
+
+        let fill = {
+            let weak = Rc::downgrade(self);
+            let weak_dialog = dialog.downgrade();
+            let weak_list = list.downgrade();
+            let number = number.to_string();
+            move |query: &str| {
+                let (Some(a), Some(list)) = (weak.upgrade(), weak_list.upgrade()) else {
+                    return;
+                };
+                clear_list(&list);
+                for c in a.contacts.borrow().search(query) {
+                    let subtitle = c
+                        .primary()
+                        .map_or_else(String::new, |n| format!("{} {}", n.kind.label(), n.number));
+                    let row = list_row(&c.name, &subtitle);
+                    row.set_activatable(true);
+                    let weak = weak.clone();
+                    let weak_dialog = weak_dialog.clone();
+                    let number = number.clone();
+                    let contact = c.clone();
+                    row.connect_activated(move |_| {
+                        if let (Some(a), Some(d)) = (weak.upgrade(), weak_dialog.upgrade()) {
+                            d.close();
+                            // Abre o formulário para conferir o rótulo antes de gravar.
+                            let mut edited = contact.clone();
+                            edited.numbers.push(PhoneNumber {
+                                kind: NumberKind::guess(&number),
+                                number: number.clone(),
+                            });
+                            a.contact_dialog(edited);
+                        }
+                    });
+                    list.append(&row);
+                }
+            }
+        };
+        fill("");
+        search.connect_search_changed(move |s| fill(&s.text()));
+        dialog.present(Some(&self.w.window));
     }
 
     pub(super) fn new_contact(self: &Rc<Self>) {

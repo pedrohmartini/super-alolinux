@@ -224,6 +224,13 @@ impl Contacts {
         found.next().is_none().then_some(first)
     }
 
+    /// Nome a exibir para um número: o do contato, senão `fallback` (o que o PBX enviou).
+    pub fn display_name(&self, number: &str, fallback: &str) -> String {
+        self.find_by_number(number)
+            .map_or(fallback, |c| c.name.as_str())
+            .to_string()
+    }
+
     /// Em ordem alfabética (sem diferenciar maiúsculas e acentos), filtrados por nome, empresa
     /// ou parte do número. Consulta vazia devolve todos.
     pub fn search(&self, query: &str) -> Vec<&Contact> {
@@ -442,6 +449,15 @@ mod tests {
         assert_eq!(name(&c, "21900000001").as_deref(), Some("Outro"));
         assert_eq!(name(&c, "11900000001").as_deref(), Some("Cel"));
         assert_eq!(name(&c, "+5511900000001"), None);
+    }
+
+    #[test]
+    fn display_name_prefers_the_contact() {
+        let mut c = Contacts::default();
+        c.upsert(contact("Ana", &["1002"])).unwrap();
+        assert_eq!(c.display_name("1002", "Ramal 1002"), "Ana");
+        assert_eq!(c.display_name("1003", "Bia PBX"), "Bia PBX");
+        assert_eq!(c.display_name("", ""), "");
     }
 
     #[test]

@@ -569,10 +569,19 @@ impl App {
                     alolinux_core::format_duration(std::time::Duration::from_secs(e.duration_secs))
                 );
             }
-            let row = list_row(&e.peer, &format!("{sub} • {}", e.number));
-            let fav = contacts
-                .find_by_number(&e.number)
-                .is_some_and(|c| c.favorite);
+            // O nome é resolvido na hora: renomear o contato atualiza o histórico.
+            let contact = contacts.find_by_number(&e.number);
+            let name = contact.map_or(e.peer.as_str(), |c| c.name.as_str());
+            let row = list_row(name, &format!("{sub} • {}", e.number));
+            let fav = contact.is_some_and(|c| c.favorite);
+            if contact.is_none() {
+                row.add_suffix(&action_button(
+                    "contact-new-symbolic",
+                    "Salvar contato",
+                    "app.save-contact",
+                    &e.number,
+                ));
+            }
             row.add_suffix(&action_button(
                 if fav {
                     "starred-symbolic"
@@ -601,6 +610,11 @@ impl App {
         drop(contacts);
         self.render_favorites();
         self.render_contacts();
+    }
+
+    /// Nome do outro lado de uma chamada, preferindo o do contato.
+    fn call_name(&self, c: &CallInfo) -> String {
+        self.contacts.borrow().display_name(&c.number, &c.peer)
     }
 
     fn hangup_call(&self, id: CallId) {
@@ -649,7 +663,7 @@ impl App {
         let (cur, held) = {
             let m = self.model.borrow();
             let cur = m.current().filter(|c| c.is_connected()).map(|c| c.id);
-            let held = m.held().next().map(|c| (c.id, c.peer.clone()));
+            let held = m.held().next().map(|c| (c.id, self.call_name(c)));
             (cur, held)
         };
         let Some(cur) = cur else { return };
@@ -957,7 +971,15 @@ impl App {
         }
         for n in notices {
             match n {
-                Notice::IncomingCall { from, .. } | Notice::IncomingWhileBusy { from, .. } => {
+                Notice::IncomingCall { call_id, from }
+                | Notice::IncomingWhileBusy { call_id, from } => {
+                    let from = self
+                        .model
+                        .borrow()
+                        .calls
+                        .iter()
+                        .find(|c| c.id == call_id)
+                        .map_or(from, |c| self.call_name(c));
                     let note = gio::Notification::new("Chamada recebida");
                     note.set_body(Some(&from));
                     note.set_priority(gio::NotificationPriority::Urgent);
@@ -970,7 +992,12 @@ impl App {
                     self.app.withdraw_notification(NOTIFICATION_ID);
                     self.app.withdraw_notification("background-call");
                     let declined = self.declined.take() == Some(call_id);
-                    if let Some(mut text) = call_ended_text(&n, declined) {
+                    // O aviso usa o nome do contato; o histórico guarda o que o PBX enviou.
+                    let mut shown = n.clone();
+                    if let Notice::CallEnded { peer, number, .. } = &mut shown {
+                        *peer = self.contacts.borrow().display_name(number, peer);
+                    }
+                    if let Some(mut text) = call_ended_text(&shown, declined) {
                         let quality = self
                             .model
                             .borrow()
@@ -1104,9 +1131,9 @@ impl App {
         w.stack.set_visible_child_name("call");
         match &cur {
             Some(c) => {
-                w.avatar.set_text(Some(&c.peer));
-                w.peer
-                    .set_text(if c.peer.is_empty() { "…" } else { &c.peer });
+                let name = self.call_name(c);
+                w.avatar.set_text(Some(&name));
+                w.peer.set_text(if name.is_empty() { "…" } else { &name });
                 let ringing = c.is_ringing_incoming();
                 let connected = c.is_connected();
                 w.incoming_controls.set_visible(ringing);
@@ -1142,7 +1169,7 @@ impl App {
         w.waiting_box.set_visible(waiting.is_some());
         if let Some(c) = &waiting {
             w.waiting_label
-                .set_text(&format!("Chamada em espera: {}", c.peer));
+                .set_text(&format!("Chamada em espera: {}", self.call_name(c)));
             // Os botões da tela principal tratam a chamada em foco; aqui só há o "atender".
         }
 
@@ -1154,7 +1181,7 @@ impl App {
         for c in &held {
             let row = gtk::Box::builder().spacing(8).build();
             let label = gtk::Label::builder()
-                .label(format!("{} • em espera", c.peer))
+                .label(format!("{} • em espera", self.call_name(c)))
                 .hexpand(true)
                 .xalign(0.0)
                 .ellipsize(gtk::pango::EllipsizeMode::End)
@@ -1291,6 +1318,7 @@ impl App {
             ("toggle-favorite", App::toggle_favorite),
             ("toggle-contact-favorite", App::toggle_contact_favorite),
             ("edit-contact", App::edit_contact),
+            ("save-contact", App::save_number_dialog),
         ] {
             let action = gio::SimpleAction::new(name, Some(glib::VariantTy::STRING));
             let weak = Rc::downgrade(self);
