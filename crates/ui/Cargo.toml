@@ -18,3 +18,5 @@ alolinux-core.workspace = true
 async-channel = "2.5.0"
 clap = { version = "4.6.10", features = ["derive"] }
 gtk = { version = "0.10.3", package = "gtk4", features = ["v4_14"] }
+# Segundo plano: ícone de bandeja (StatusNotifierItem), sobre zbus com async-io (sem tokio).
+ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }

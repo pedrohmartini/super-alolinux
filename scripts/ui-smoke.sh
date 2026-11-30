@@ -25,7 +25,7 @@ cargo build -q -p alolinux-ui -p alolinux-cli || exit 2
 mkdir -p "$OUT"
 
 for ext in 1001 1002 1003; do
-  printf 'codecs = ["PCMU"]\n[account]\nserver = "127.0.0.1"\nusername = "%s"\n' $ext > "$TMP/$ext.toml"
+  printf 'codecs = ["PCMU"]\n[account]\nserver = "127.0.0.1"\nusername = "%s"\n[ui]\nbackground = false\n' $ext > "$TMP/$ext.toml"
 done
 
 Xvfb $DISP -screen 0 800x900x24 >/dev/null 2>&1 &

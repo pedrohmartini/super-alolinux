@@ -191,6 +191,28 @@ impl Default for NetworkSection {
     }
 }
 
+/// Comportamento da janela (só a interface gráfica usa).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UiSection {
+    /// Fechar a janela esconde o aplicativo em vez de sair (continua registrado e recebendo
+    /// chamadas; ícone na bandeja e item na lista de aplicativos em segundo plano do GNOME).
+    #[serde(default = "default_true")]
+    pub background: bool,
+    /// Iniciar com a sessão (já escondido, só com o ícone na bandeja).
+    #[serde(default)]
+    pub autostart: bool,
+}
+
+impl Default for UiSection {
+    fn default() -> Self {
+        UiSection {
+            background: true,
+            autostart: false,
+        }
+    }
+}
+
 fn default_codecs() -> Vec<String> {
     ["opus", "G722", "PCMA", "PCMU"]
         .iter()
@@ -210,6 +232,8 @@ pub struct Config {
     pub audio: AudioSection,
     #[serde(default)]
     pub network: NetworkSection,
+    #[serde(default)]
+    pub ui: UiSection,
 }
 
 pub const EXAMPLE: &str = r#"# Super AloLinux — configuração de exemplo.
@@ -263,6 +287,11 @@ keepalive_secs = 15
 # com a CA da sua empresa (arquivo PEM) se o FreePBX usa certificado próprio.
 # tls_verify = true
 # tls_ca_file = "/etc/ssl/certs/ca-da-empresa.pem"
+
+# Só a interface gráfica usa esta seção.
+# [ui]
+# background = true    # fechar a janela esconde o aplicativo (segue recebendo chamadas)
+# autostart = false    # iniciar com a sessão, escondido
 "#;
 
 /// Caminho padrão: `$XDG_CONFIG_HOME/super-alolinux/config.toml` (ou `~/.config/...`).
@@ -338,6 +367,7 @@ impl Config {
             },
             audio: AudioSection::default(),
             network: NetworkSection::default(),
+            ui: UiSection::default(),
         }
     }
 

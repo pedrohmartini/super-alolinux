@@ -19,6 +19,18 @@ Em **Configurações → Áudio** escolha o microfone e o alto-falante (ou o fon
 `pipewire` e `default` passam pelo servidor de som do sistema; `plughw:` fala direto
 com o hardware, mas só funciona se nenhum outro programa estiver usando a placa.
 
+## Segundo plano e bandeja
+
+Fechar a janela **não encerra** o aplicativo: ele continua registrado e recebendo chamadas
+(a janela e uma notificação aparecem quando alguém liga). Para sair de verdade use
+**Sair** no menu da janela (Ctrl+Q) ou no ícone da bandeja. Em **Configurações → Janela**
+dá para desligar isso ou iniciar o aplicativo junto com a sessão (já escondido).
+
+O menu de sistema do GNOME (o do Wi-Fi/volume) **não** lista este aplicativo: essa lista só mostra Flatpak. O acesso é pelo ícone da bandeja, que aparece no Ubuntu (a extensão AppIndicator já vem ligada) e no KDE.
+No GNOME puro (Debian) instale `gnome-shell-extension-appindicator` **e ligue-a** (instalar
+não basta): `gnome-extensions enable ubuntu-appindicators@ubuntu.com` ou o aplicativo *Extensões*; sem ela o aplicativo funciona igual, só sem o ícone (abra-o de novo
+pelo menu de aplicativos para trazer a janela de volta).
+
 ## Durante a chamada
 
 O ícone de sinal na barra de título mostra a qualidade do áudio; clique nele para ver

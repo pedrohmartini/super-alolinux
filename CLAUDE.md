@@ -37,6 +37,7 @@ super-alolinux/
 - `alolinux-core` é a API que CLI e GTK usam: `Session` (síncrona), `Backend` (thread + canais, para a GUI) e `CallModel` (estado puro, testável). A GUI só desenha o `CallModel`; lógica de estado não vai para os widgets.
 - GTK: versões mínimas das distros-alvo (Ubuntu 24.04: GTK 4.14, libadwaita 1.5) → crates `gtk4 0.10` (`v4_14`) e `libadwaita 0.8` (`v1_5`); não usar API mais nova.
 - **Nunca bloqueie a thread da interface** (GTK): chaveiro/Secret Service, D-Bus, DNS, disco e o pjsua podem demorar dezenas de segundos. Use thread própria + canal (`async_channel`) e um limite de tempo. (Isso já congelou a janela uma vez: ver ROTEIRO, Fase 4.)
+- **Segundo plano:** `ui.background` (padrão ligado) faz fechar a janela só escondê-la; sair de verdade é `app.quit` (menu, Ctrl+Q, bandeja). A bandeja (`ksni`) fica em `ui/src/background.rs`, em thread própria, e só devolve `TrayEvent` por canal. A lista "Aplicativos em segundo plano" do GNOME só mostra Flatpak (testado): não depender do portal Background.
 - Senha: busca `config.toml` → `ALOLINUX_PASSWORD` → chaveiro; `ALOLINUX_KEYRING=off` desliga o chaveiro (usado em testes automáticos).
 - Nunca use `pkill -f <padrão>` em comandos de teste: ele casa com a própria linha de comando do shell. Use `pkill -x <nome>`.
 - eles não falam com `pjsua-sys`.
@@ -54,6 +55,7 @@ docker/gen-certs.sh   # certificados de TESTE para o TLS do Asterisk (uma vez; f
 docker compose -f docker/docker-compose.yml up -d --build   # Asterisk de teste
 cargo test -p alolinux-cli --test e2e -- --ignored --test-threads=1   # e2e (exige o Asterisk acima)
 scripts/ui-smoke.sh   # teste de fumaça da interface em X virtual (exige o Asterisk)
+scripts/background-smoke.sh   # segundo plano, bandeja e --background em X virtual (exige o Asterisk)
 scripts/test-distros.sh   # build limpo em Ubuntu 24.04/26.04 e Debian testing (~6 min)
 scripts/build-deb.sh      # gera dist/super-alolinux_<versão>_amd64.deb (compila em Ubuntu 24.04)
 scripts/test-deb.sh       # instala o .deb em Ubuntu 24.04/26.04 e Debian testing e abre a janela

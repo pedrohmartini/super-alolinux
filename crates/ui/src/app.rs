@@ -2,6 +2,7 @@
 
 mod quality;
 
+use crate::background::{self, Background, TrayEvent};
 use crate::settings::{self, SavedSettings, SettingsHandle};
 use adw::prelude::*;
 use alolinux_core::secrets::{
@@ -143,12 +144,56 @@ pub struct App {
     favorites: RefCell<Favorites>,
     history_path: Option<PathBuf>,
     favorites_path: Option<PathBuf>,
+    /// Ícone de bandeja (segundo plano).
+    bg: Background,
+    /// Mantém o processo vivo com a janela escondida; só `quit` o solta.
+    _hold: gio::ApplicationHoldGuard,
+    /// Último estado enviado à bandeja (para só avisar quando muda).
+    bg_status: RefCell<String>,
     w: Widgets,
 }
 
 impl App {
     pub fn present(&self) {
         self.w.window.present();
+    }
+
+    /// Fechar a janela só a esconde (configuração `ui.background`, ligada por padrão).
+    fn background_enabled(&self) -> bool {
+        self.config
+            .borrow()
+            .as_ref()
+            .is_none_or(|c| c.ui.background)
+    }
+
+    /// Início com a sessão (`--background`): só vale se o segundo plano estiver ligado, senão
+    /// não haveria como trazer a janela de volta.
+    pub fn can_start_hidden(&self) -> bool {
+        self.background_enabled() && self.config.borrow().is_some()
+    }
+
+    /// Sair de verdade: desliga as chamadas e encerra o aplicativo.
+    pub fn quit(&self) {
+        let ids: Vec<CallId> = self.model.borrow().calls.iter().map(|c| c.id).collect();
+        for id in ids {
+            self.send(Command::Hangup(id));
+        }
+        self.app.quit();
+    }
+
+    /// Aplica `ui.autostart` (arquivo em ~/.config/autostart, em outra thread: é disco).
+    fn apply_autostart(&self) {
+        let Some(enabled) = self.config.borrow().as_ref().map(|c| c.ui.autostart) else {
+            return;
+        };
+        let id = self.app.application_id().map(|s| s.to_string());
+        std::thread::spawn(move || {
+            if let Some(id) = id {
+                if let Err(e) = background::set_autostart(&id, enabled) {
+                    eprintln!("início com a sessão: {e}");
+                }
+            }
+        });
     }
 
     pub fn new(
@@ -160,6 +205,14 @@ impl App {
         load_css();
         let w = build_widgets(application);
         let (tx, rx) = async_channel::unbounded::<(u64, BackendEvent)>();
+        let (tray_tx, tray_rx) = async_channel::unbounded::<TrayEvent>();
+        let bg = Background::start(
+            application
+                .application_id()
+                .as_deref()
+                .unwrap_or("io.github.pedrohmartini.SuperAloLinux"),
+            tray_tx,
+        );
         let (config, startup_error, first_run) = match startup {
             Startup::Ready(c) => (Some(*c), None, false),
             Startup::Missing => (None, None, true),
@@ -195,9 +248,13 @@ impl App {
             favorites: RefCell::new(favorites),
             history_path,
             favorites_path,
+            bg,
+            _hold: application.hold(),
+            bg_status: RefCell::new(String::new()),
             w,
         });
         app.wire();
+        app.apply_autostart();
         app.render_lists();
         app.start_backend();
 
@@ -209,6 +266,17 @@ impl App {
                     Some(app) if app.generation.get() == generation => app.on_event(ev),
                     Some(_) => {} // evento de uma sessão antiga
                     None => break,
+                }
+            }
+        });
+        // Pedidos do ícone da bandeja.
+        let weak = Rc::downgrade(&app);
+        glib::spawn_future_local(async move {
+            while let Ok(ev) = tray_rx.recv().await {
+                let Some(app) = weak.upgrade() else { break };
+                match ev {
+                    TrayEvent::Show => app.present(),
+                    TrayEvent::Quit => app.quit(),
                 }
             }
         });
@@ -913,6 +981,7 @@ impl App {
                     Ok((saved_cfg, note)) => {
                         *app.config.borrow_mut() = Some(saved_cfg);
                         *app.startup_error.borrow_mut() = None;
+                        app.apply_autostart();
                         app.toast(&note);
                         app.offline.set(false);
                         app.restart_backend();
@@ -999,6 +1068,7 @@ impl App {
                 }
                 Notice::CallEnded { call_id, .. } => {
                     self.app.withdraw_notification(NOTIFICATION_ID);
+                    self.app.withdraw_notification("background-call");
                     let declined = self.declined.take() == Some(call_id);
                     if let Some(mut text) = call_ended_text(&n, declined) {
                         let quality = self
@@ -1062,6 +1132,15 @@ impl App {
         }
         w.reg_label.set_text(&reg);
         w.reg_label_call.set_text(&reg);
+        let bg_status = if m.calls.is_empty() {
+            reg.clone()
+        } else {
+            "Em chamada".to_string()
+        };
+        if *self.bg_status.borrow() != bg_status {
+            self.bg.set_status(&bg_status);
+            *self.bg_status.borrow_mut() = bg_status;
+        }
         // Na página de discagem, "Registrado" já aparece como a bolinha verde.
         let has_account = self.config.borrow().is_some();
         w.reg_label
@@ -1429,17 +1508,37 @@ impl App {
             }
         });
 
-        // Fecha a janela: encerra a chamada ativa antes de sair.
+        // Fecha a janela: com o segundo plano ligado só esconde (o registro e as chamadas
+        // continuam); senão encerra de vez, desligando a chamada ativa.
         let weak = Rc::downgrade(self);
         w.window.connect_close_request(move |_| {
-            if let Some(a) = weak.upgrade() {
-                let ids: Vec<CallId> = a.model.borrow().calls.iter().map(|c| c.id).collect();
-                for id in ids {
-                    a.send(Command::Hangup(id));
-                }
+            let Some(a) = weak.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            if !a.background_enabled() {
+                a.quit();
+                return glib::Propagation::Proceed;
             }
-            glib::Propagation::Proceed
+            a.w.window.set_visible(false);
+            if !a.model.borrow().calls.is_empty() {
+                let note = gio::Notification::new("Chamada em andamento");
+                note.set_body(Some(
+                    "O Super AloLinux continua em segundo plano. Use o ícone da bandeja ou abra o aplicativo para voltar.",
+                ));
+                a.app.send_notification(Some("background-call"), &note);
+            }
+            glib::Propagation::Stop
         });
+
+        let action = gio::SimpleAction::new("quit", None);
+        let weak = Rc::downgrade(self);
+        action.connect_activate(move |_, _| {
+            if let Some(a) = weak.upgrade() {
+                a.quit();
+            }
+        });
+        self.app.add_action(&action);
+        self.app.set_accels_for_action("app.quit", &["<Control>q"]);
     }
 }
 
@@ -1852,6 +1951,7 @@ fn build_widgets(application: &adw::Application) -> Widgets {
     let menu = gio::Menu::new();
     menu.append(Some("Configurações"), Some("app.settings"));
     menu.append(Some("Sobre"), Some("app.about"));
+    menu.append(Some("Sair"), Some("app.quit"));
     let menu_button = gtk::MenuButton::builder()
         .icon_name("open-menu-symbolic")
         .menu_model(&menu)

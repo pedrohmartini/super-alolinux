@@ -65,6 +65,8 @@ struct Rows {
     tls_ca: adw::EntryRow,
     stun: adw::EntryRow,
     ice: adw::SwitchRow,
+    background: adw::SwitchRow,
+    autostart: adw::SwitchRow,
 }
 
 struct Inner {
@@ -484,6 +486,18 @@ fn build_rows(initial: &Config) -> Rows {
         )
         .active(c.network.ice)
         .build();
+    let background = adw::SwitchRow::builder()
+        .title("Continuar em segundo plano ao fechar a janela")
+        .subtitle(
+            "Segue registrado e recebendo chamadas. Sair de verdade: menu ou ícone da bandeja.",
+        )
+        .active(c.ui.background)
+        .build();
+    let autostart = adw::SwitchRow::builder()
+        .title("Iniciar com a sessão")
+        .subtitle("Abre escondido, só com o ícone da bandeja.")
+        .active(c.ui.autostart)
+        .build();
 
     for combo in [&transport, &srtp, &capture, &playback, &echo, &ring_device] {
         show_full_text(combo);
@@ -516,6 +530,8 @@ fn build_rows(initial: &Config) -> Rows {
         tls_ca,
         stun,
         ice,
+        background,
+        autostart,
     }
 }
 
@@ -573,6 +589,11 @@ fn build_page(rows: &Rows, password_note: &str) -> adw::PreferencesPage {
     net.add(&rows.stun);
     net.add(&rows.ice);
     page.add(&net);
+
+    let window = adw::PreferencesGroup::builder().title("Janela").build();
+    window.add(&rows.background);
+    window.add(&rows.autostart);
+    page.add(&window);
     page
 }
 
@@ -621,6 +642,8 @@ fn collect(i: &Inner) -> Result<SavedSettings, String> {
     let stun = text(&r.stun);
     cfg.network.stun_server = (!stun.is_empty()).then_some(stun);
     cfg.network.ice = r.ice.is_active();
+    cfg.ui.background = r.background.is_active();
+    cfg.ui.autostart = r.autostart.is_active();
 
     cfg.validate().map_err(|e| e.to_string())?;
     let pw = r.password.text().to_string();

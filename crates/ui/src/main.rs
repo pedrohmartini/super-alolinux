@@ -1,6 +1,7 @@
 //! Super AloLinux: softphone SIP (GTK4 + libadwaita).
 
 mod app;
+mod background;
 mod settings;
 
 use adw::prelude::*;
@@ -8,7 +9,7 @@ use alolinux_core::config::{self, Config, ConfigError};
 use alolinux_core::SessionOptions;
 use clap::Parser;
 use gtk::gio;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -26,6 +27,9 @@ struct Args {
     /// Sem placa de som (para testes)
     #[arg(long)]
     null_audio: bool,
+    /// Inicia escondido, só com o ícone da bandeja (usado no início com a sessão)
+    #[arg(long)]
+    background: bool,
     /// Links `tel:`/`sip:` a abrir (o desktop passa o link clicado aqui)
     #[arg(value_name = "LINK")]
     links: Vec<String>,
@@ -75,7 +79,17 @@ fn main() -> gtk::glib::ExitCode {
     };
     {
         let ensure_app = ensure_app.clone();
-        application.connect_activate(move |application| ensure_app(application).present());
+        let hidden_start = Cell::new(args.background);
+        let holder = holder.clone();
+        application.connect_activate(move |application| {
+            let first = holder.borrow().is_none();
+            let app = ensure_app(application);
+            // Só a primeira ativação pode ser escondida; abrir pelo menu depois mostra a janela.
+            if first && hidden_start.replace(false) && app.can_start_hidden() {
+                return;
+            }
+            app.present();
+        });
     }
     // Links `tel:`/`sip:` (clique em número no navegador etc.): preenche o campo de discagem.
     // Não liga sozinho: um link de página web não deve iniciar uma chamada sem o usuário ver.
