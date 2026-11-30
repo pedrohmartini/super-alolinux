@@ -57,6 +57,12 @@ fn main() -> gtk::glib::ExitCode {
     };
 
     adw::init().expect("falha ao iniciar o libadwaita");
+    // Rodando direto do código-fonte, o ícone pode não estar instalado no sistema.
+    #[cfg(debug_assertions)]
+    if let Some(display) = gtk::gdk::Display::default() {
+        gtk::IconTheme::for_display(&display)
+            .add_search_path(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/icons"));
+    }
     let application = adw::Application::builder()
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_OPEN)

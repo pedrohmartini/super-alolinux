@@ -1948,6 +1948,23 @@ fn build_widgets(application: &adw::Application) -> Widgets {
     stack.add_named(&call_page, Some("call"));
 
     let header = adw::HeaderBar::new();
+    // Título com o ícone do programa à esquerda do nome.
+    let title = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    title.append(
+        &gtk::Image::builder()
+            .icon_name(crate::APP_ID)
+            .pixel_size(20)
+            .accessible_role(gtk::AccessibleRole::Presentation)
+            .build(),
+    );
+    title.append(
+        &gtk::Label::builder()
+            .label("Super AloLinux")
+            .css_classes(["title"])
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .build(),
+    );
+    header.set_title_widget(Some(&title));
     let menu = gio::Menu::new();
     menu.append(Some("Configurações"), Some("app.settings"));
     menu.append(Some("Sobre"), Some("app.about"));
