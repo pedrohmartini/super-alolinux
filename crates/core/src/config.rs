@@ -115,6 +115,16 @@ pub struct AudioSection {
     /// Dispositivo só do toque (ex.: alto-falante do notebook com a chamada no fone).
     /// Vazio = toca no mesmo dispositivo da chamada.
     pub ringtone_device: Option<String>,
+    /// Ganho do microfone em %: 100 = sem alteração (de 0 a 200).
+    #[serde(default = "default_mic_gain")]
+    pub mic_gain: u32,
+    /// Volume do fone/alto-falante em %: 100 = sem alteração (de 0 a 200).
+    #[serde(default = "default_mic_gain")]
+    pub speaker_volume: u32,
+}
+
+fn default_mic_gain() -> u32 {
+    100
 }
 
 fn default_true() -> bool {
@@ -133,6 +143,8 @@ impl Default for AudioSection {
             auto_gain: false,
             ringtone: true,
             ringtone_device: None,
+            mic_gain: 100,
+            speaker_volume: 100,
         }
     }
 }
@@ -235,6 +247,8 @@ transport = "udp"               # "udp", "tcp" ou "tls" (TLS usa a porta 5061 se
 # noise_suppression = true          # só webrtc e webrtc3
 # echo_aggressiveness = "default"   # "default"|"conservative"|"moderate"|"aggressive" (só webrtc; afeta o ECO, não o ruído)
 # auto_gain = false                 # só webrtc3
+# mic_gain = 100                    # ganho do microfone em % (0 a 200)
+# speaker_volume = 100              # volume do fone/alto-falante em % (0 a 200)
 # ringtone = true                   # toque ao receber chamada
 # ringtone_device = "default"       # toque em outro dispositivo que o da chamada
 
@@ -435,6 +449,7 @@ mod tests {
         assert_eq!(c.audio.echo_canceller, EchoCanceller::Webrtc3);
         assert!(c.audio.noise_suppression);
         assert!(!c.audio.auto_gain);
+        assert_eq!(c.audio.mic_gain, 100);
 
         let c = Config::parse(&format!(
             "{MIN}\n[audio]\necho_canceller = \"webrtc\"\necho_aggressiveness = \"aggressive\"\nnoise_suppression = false\nauto_gain = true\n"

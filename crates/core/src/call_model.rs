@@ -265,7 +265,10 @@ impl CallModel {
     pub fn apply(&mut self, ev: &BackendEvent, now: Instant) -> Vec<Notice> {
         let mut notices = Vec::new();
         match ev {
-            BackendEvent::Started | BackendEvent::AudioDevices(_) => {}
+            BackendEvent::Started
+            | BackendEvent::AudioDevices(_)
+            | BackendEvent::MicLevel(_)
+            | BackendEvent::CallLevels { .. } => {}
             BackendEvent::StartFailed(msg) => {
                 self.registration = Registration::StartFailed(msg.clone());
             }

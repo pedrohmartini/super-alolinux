@@ -53,6 +53,11 @@ struct Rows {
     ringtone: adw::SwitchRow,
     ring_device: adw::ComboRow,
     show_all: adw::SwitchRow,
+    mic_test: gtk::ToggleButton,
+    mic_bar: gtk::LevelBar,
+    mic_row: adw::ActionRow,
+    mic_gain: gtk::Scale,
+    mic_gain_row: adw::ActionRow,
     codecs: Vec<(&'static str, adw::SwitchRow)>,
     port: adw::SpinRow,
     keepalive: adw::SpinRow,
@@ -91,6 +96,19 @@ impl SettingsHandle {
     pub fn set_devices(&self, devices: &[AudioDevice]) {
         *self.inner.devices.borrow_mut() = devices.to_vec();
         refill(&self.inner);
+    }
+
+    /// Nível do microfone (0.0 a 1.0); cai devagar para a barra não tremer.
+    pub fn set_mic_level(&self, level: f32) {
+        let bar = &self.inner.rows.mic_bar;
+        if self.inner.rows.mic_test.is_active() {
+            bar.set_value((level as f64).max(bar.value() * 0.8));
+        }
+    }
+
+    /// Desliga o botão "Testar" (o backend não pôde/parou de medir).
+    pub fn reset_mic_test(&self) {
+        self.inner.rows.mic_test.set_active(false);
     }
 
     pub fn on_closed(&self, f: impl Fn() + 'static) {
@@ -136,6 +154,104 @@ fn refill(i: &Inner) {
         show_all,
     );
     update_hw_warning(i);
+}
+
+/// Barra de nível com as cores de volume: azul (baixo), amarelo (médio), vermelho (alto).
+pub fn level_bar(width: i32, tip: &str) -> gtk::LevelBar {
+    let bar = gtk::LevelBar::builder()
+        .min_value(0.0)
+        .max_value(1.0)
+        .valign(gtk::Align::Center)
+        .width_request(width)
+        .tooltip_text(tip)
+        .build();
+    bar.add_css_class("meter");
+    // Cada limite vale até o seu valor e o nome vira a classe CSS da barra nessa faixa.
+    // Os limites padrão (low/high/full) saem para não misturar com as cores do tema.
+    for name in ["low", "high", "full"] {
+        bar.remove_offset_value(Some(name));
+    }
+    bar.add_offset_value("meter-blue", 0.6);
+    bar.add_offset_value("meter-yellow", 0.85);
+    bar.add_offset_value("meter-red", 1.0);
+    bar
+}
+
+/// Faz o combo mostrar os textos por inteiro (o padrão do libadwaita corta com "..."):
+/// tanto o valor escolhido na linha quanto os itens da lista que abre.
+fn show_full_text(row: &adw::ComboRow) {
+    let text_of = |obj: &glib::Object| {
+        obj.downcast_ref::<gtk::StringObject>()
+            .map(|s| s.string().to_string())
+            .unwrap_or_default()
+    };
+
+    // Valor escolhido, na própria linha.
+    let shown = gtk::SignalListItemFactory::new();
+    shown.connect_setup(|_, item| {
+        let label = gtk::Label::builder().xalign(1.0).build();
+        item.downcast_ref::<gtk::ListItem>()
+            .unwrap()
+            .set_child(Some(&label));
+    });
+    shown.connect_bind(move |_, item| {
+        let item = item.downcast_ref::<gtk::ListItem>().unwrap();
+        if let (Some(obj), Some(label)) = (item.item(), item.child().and_downcast::<gtk::Label>()) {
+            label.set_text(&text_of(&obj));
+        }
+    });
+    row.set_factory(Some(&shown));
+
+    // Itens da lista, com o visto no escolhido.
+    let list = gtk::SignalListItemFactory::new();
+    list.connect_setup(|_, item| {
+        let b = gtk::Box::builder().spacing(12).build();
+        let label = gtk::Label::builder().xalign(0.0).hexpand(true).build();
+        let check = gtk::Image::from_icon_name("object-select-symbolic");
+        b.append(&label);
+        b.append(&check);
+        item.downcast_ref::<gtk::ListItem>()
+            .unwrap()
+            .set_child(Some(&b));
+    });
+    let weak_row = row.downgrade();
+    list.connect_bind(move |_, item| {
+        let item = item.downcast_ref::<gtk::ListItem>().unwrap();
+        let Some(obj) = item.item() else { return };
+        let Some(b) = item.child().and_downcast::<gtk::Box>() else {
+            return;
+        };
+        let label = b.first_child().and_downcast::<gtk::Label>().unwrap();
+        let check = b.last_child().unwrap();
+        label.set_text(&text_of(&obj));
+        let mark = {
+            let (check, obj) = (check.clone(), obj.clone());
+            move |row: &adw::ComboRow| {
+                check.set_opacity(if row.selected_item().as_ref() == Some(&obj) {
+                    1.0
+                } else {
+                    0.0
+                });
+            }
+        };
+        if let Some(row) = weak_row.upgrade() {
+            mark(&row);
+            let id = row.connect_selected_item_notify(mark);
+            // Guardado no item para desligar no `unbind` (os itens são reaproveitados).
+            // SAFETY: a chave só guarda este tipo, e só este código a lê.
+            unsafe { item.set_data("selected-handler", id) };
+        }
+    });
+    let weak_row = row.downgrade();
+    list.connect_unbind(move |_, item| {
+        let item = item.downcast_ref::<gtk::ListItem>().unwrap();
+        // SAFETY: mesma chave e mesmo tipo de `connect_bind`.
+        let id = unsafe { item.steal_data::<glib::SignalHandlerId>("selected-handler") };
+        if let (Some(id), Some(row)) = (id, weak_row.upgrade()) {
+            row.disconnect(id);
+        }
+    });
+    row.set_list_factory(Some(&list));
 }
 
 fn selected_name(row: &adw::ComboRow, names: &[Option<String>]) -> Option<String> {
@@ -295,6 +411,30 @@ fn build_rows(initial: &Config) -> Rows {
         .title("Mostrar todos os dispositivos")
         .subtitle("Avançado: inclui hw:, dmix, HDMI e outros nomes do ALSA.")
         .build();
+    let mic_gain = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 200.0, 5.0);
+    mic_gain.set_value(c.audio.mic_gain.min(200) as f64);
+    mic_gain.set_draw_value(true);
+    mic_gain.set_value_pos(gtk::PositionType::Right);
+    mic_gain.set_format_value_func(|_, v| format!("{v:.0}%"));
+    mic_gain.add_mark(100.0, gtk::PositionType::Bottom, None);
+    mic_gain.set_width_request(230);
+    mic_gain.set_valign(gtk::Align::Center);
+    let mic_gain_row = adw::ActionRow::builder()
+        .title("Ganho do microfone")
+        .subtitle("100% = sem alteração. Aumente se o outro lado ouve baixo.")
+        .build();
+    mic_gain_row.add_suffix(&mic_gain);
+    let mic_bar = level_bar(150, "Nível do microfone");
+    let mic_test = gtk::ToggleButton::builder()
+        .label("Testar")
+        .valign(gtk::Align::Center)
+        .build();
+    let mic_row = adw::ActionRow::builder()
+        .title("Nível do microfone")
+        .subtitle("Ative o teste e fale: a barra deve se mexer.")
+        .build();
+    mic_row.add_suffix(&mic_bar);
+    mic_row.add_suffix(&mic_test);
     let ring_device = adw::ComboRow::builder()
         .title("Dispositivo do toque")
         .subtitle("Ex.: o alto-falante do notebook, com a conversa no fone.")
@@ -345,6 +485,9 @@ fn build_rows(initial: &Config) -> Rows {
         .active(c.network.ice)
         .build();
 
+    for combo in [&transport, &srtp, &capture, &playback, &echo, &ring_device] {
+        show_full_text(combo);
+    }
     Rows {
         server,
         username,
@@ -361,6 +504,11 @@ fn build_rows(initial: &Config) -> Rows {
         ringtone,
         ring_device,
         show_all,
+        mic_test,
+        mic_bar,
+        mic_row,
+        mic_gain,
+        mic_gain_row,
         codecs,
         port,
         keepalive,
@@ -394,12 +542,14 @@ fn build_page(rows: &Rows, password_note: &str) -> adw::PreferencesPage {
     for w in [
         rows.capture.upcast_ref::<gtk::Widget>(),
         rows.playback.upcast_ref(),
+        rows.ring_device.upcast_ref(),
+        rows.mic_gain_row.upcast_ref(),
+        rows.mic_row.upcast_ref(),
         rows.hw_warning.upcast_ref(),
         rows.echo.upcast_ref(),
         rows.noise.upcast_ref(),
         rows.gain.upcast_ref(),
         rows.ringtone.upcast_ref(),
-        rows.ring_device.upcast_ref(),
         rows.show_all.upcast_ref(),
     ] {
         audio.add(w);
@@ -452,6 +602,7 @@ fn collect(i: &Inner) -> Result<SavedSettings, String> {
     cfg.audio.noise_suppression = r.noise.is_active();
     cfg.audio.auto_gain = r.gain.is_active();
     cfg.audio.ringtone = r.ringtone.is_active();
+    cfg.audio.mic_gain = r.mic_gain.value().round() as u32;
     cfg.audio.ringtone_device = selected_name(&r.ring_device, &i.ring_names.borrow());
 
     cfg.codecs = merge_codecs(
@@ -507,6 +658,8 @@ pub fn open(
     devices: &[AudioDevice],
     password_note: &str,
     on_save: impl Fn(SavedSettings) -> Result<String, String> + 'static,
+    on_mic_test: impl Fn(Option<Option<String>>) + 'static,
+    on_mic_gain: impl Fn(u32) + 'static,
 ) -> SettingsHandle {
     let rows = build_rows(&initial);
     let page = build_page(&rows, password_note);
@@ -530,7 +683,7 @@ pub fn open(
     let dialog = adw::Window::builder()
         .title("Configurações")
         .modal(true)
-        .default_width(680)
+        .default_width(760)
         .default_height(720)
         .content(&toolbar)
         .build();
@@ -584,6 +737,40 @@ pub fn open(
         SAME_AS_CALL,
         false,
     );
+    // O ganho vale na hora (a barra do teste mostra o efeito); Cancelar volta ao salvo.
+    inner
+        .rows
+        .mic_gain
+        .connect_value_changed(move |sc| on_mic_gain(sc.value().round() as u32));
+    {
+        // Teste do microfone: liga/desliga pelo botão e acompanha a troca de dispositivo.
+        let on_mic = Rc::new(on_mic_test);
+        let weak = Rc::downgrade(&inner);
+        let f = on_mic.clone();
+        inner.rows.mic_test.connect_toggled(move |b| {
+            let Some(i) = weak.upgrade() else { return };
+            if b.is_active() {
+                f(Some(selected_name(
+                    &i.rows.capture,
+                    &i.capture_names.borrow(),
+                )));
+            } else {
+                f(None);
+                i.rows.mic_bar.set_value(0.0);
+            }
+        });
+        let weak = Rc::downgrade(&inner);
+        inner.rows.capture.connect_selected_notify(move |_| {
+            if let Some(i) = weak.upgrade() {
+                if i.rows.mic_test.is_active() {
+                    on_mic(Some(selected_name(
+                        &i.rows.capture,
+                        &i.capture_names.borrow(),
+                    )));
+                }
+            }
+        });
+    }
     {
         let weak = Rc::downgrade(&inner);
         inner.rows.show_all.connect_active_notify(move |_| {

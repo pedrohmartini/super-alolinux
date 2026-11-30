@@ -272,6 +272,8 @@ impl Session {
                 .map_err(|e| SessionError::Thread(e.to_string()))?
         };
 
+        endpoint.set_mic_gain(config.audio.mic_gain as f32 / 100.0)?;
+        endpoint.set_speaker_volume(config.audio.speaker_volume as f32 / 100.0)?;
         Ok((
             Session {
                 endpoint,
@@ -355,6 +357,37 @@ impl Session {
     pub fn set_ringtone(&self, tone: Option<pjsua::Ringtone>) -> Result<(), SessionError> {
         let tone = tone.filter(|_| self.config.audio.ringtone);
         Ok(self.endpoint.set_ringtone(tone)?)
+    }
+
+    /// Começa (`Some`) ou termina (`None`) o teste do microfone; o nome vazio é o padrão.
+    pub fn mic_test(&self, device: Option<Option<&str>>) -> Result<(), SessionError> {
+        match device {
+            Some(d) => Ok(self.endpoint.start_mic_monitor(d)?),
+            None => {
+                self.endpoint.stop_mic_monitor();
+                Ok(())
+            }
+        }
+    }
+
+    /// Níveis de áudio da chamada, de 0.0 a 1.0: `(microfone, fone)`.
+    pub fn call_levels(&self) -> (f32, f32) {
+        self.endpoint.call_levels()
+    }
+
+    /// Nível do microfone (0.0 a 1.0) desde a última leitura.
+    pub fn mic_level(&self) -> f32 {
+        self.endpoint.mic_level()
+    }
+
+    /// Ganho do microfone em % (100 = sem alteração, até 200).
+    pub fn set_mic_gain(&self, percent: u32) -> Result<(), SessionError> {
+        Ok(self.endpoint.set_mic_gain(percent as f32 / 100.0)?)
+    }
+
+    /// Volume do fone/alto-falante em % (100 = sem alteração, até 200).
+    pub fn set_speaker_volume(&self, percent: u32) -> Result<(), SessionError> {
+        Ok(self.endpoint.set_speaker_volume(percent as f32 / 100.0)?)
     }
 
     pub fn set_muted(&self, muted: bool) -> Result<(), SessionError> {

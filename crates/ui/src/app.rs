@@ -50,6 +50,12 @@ struct Widgets {
     quality_button: gtk::Button,
     reg_label_call: gtk::Label,
     in_call_controls: gtk::Box,
+    /// Ganho do microfone e volume do fone, abaixo dos botões da chamada (em %).
+    levels: gtk::Box,
+    mic_meter: Meter,
+    volume_meter: Meter,
+    mic_scale: gtk::Scale,
+    volume_scale: gtk::Scale,
     incoming_controls: gtk::Box,
     mute_button: gtk::ToggleButton,
     keypad_button: gtk::ToggleButton,
@@ -80,6 +86,36 @@ pub enum Startup {
     Broken(String),
 }
 
+/// Barra de nível: azul embaixo, amarelo no meio, vermelho perto do máximo.
+#[derive(Clone)]
+struct Meter {
+    root: gtk::LevelBar,
+}
+
+impl Meter {
+    fn new(tip: &str) -> Meter {
+        Meter {
+            root: crate::settings::level_bar(80, tip),
+        }
+    }
+
+    fn reset(&self) {
+        self.root.set_value(0.0);
+    }
+
+    /// Mostra o nível (0.0 a 1.0); a queda é gradual para a barra não tremer.
+    fn set(&self, level: f32) {
+        let v = (level as f64).clamp(0.0, 1.0).max(self.root.value() * 0.75);
+        self.root.set_value(if v < 0.02 { 0.0 } else { v });
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Level {
+    MicGain,
+    SpeakerVolume,
+}
+
 pub struct App {
     app: adw::Application,
     path: Option<PathBuf>,
@@ -95,6 +131,10 @@ pub struct App {
     audio_devices: RefCell<Vec<AudioDevice>>,
     settings: RefCell<Option<SettingsHandle>>,
     dial_pending: Cell<bool>,
+    /// Verdadeiro enquanto a tela atualiza os controles deslizantes (não é ação do usuário).
+    syncing_levels: Cell<bool>,
+    /// Contador para salvar o config.toml só depois que o controle para de mexer.
+    level_save_gen: Cell<u64>,
     /// O usuário desconectou de propósito: não inicia sessão SIP até pedir para conectar.
     offline: Cell<bool>,
     /// Chamada recebida que o usuário acabou de recusar (para a frase do aviso).
@@ -147,6 +187,8 @@ impl App {
             audio_devices: RefCell::new(Vec::new()),
             settings: RefCell::new(None),
             dial_pending: Cell::new(false),
+            syncing_levels: Cell::new(false),
+            level_save_gen: Cell::new(0),
             offline: Cell::new(false),
             declined: Cell::new(None),
             history: RefCell::new(history),
@@ -201,6 +243,38 @@ impl App {
             Some(n) if !n.is_empty() => format!("{n} • {}", c.account.username),
             _ => c.account.username.clone(),
         }
+    }
+
+    /// Aplica um ajuste de ganho/volume na hora e agenda a gravação no `config.toml`
+    /// (depois de 1 s sem mexer, em outra thread: nada de disco na thread da interface).
+    fn set_level(self: &Rc<Self>, which: Level, percent: u32) {
+        {
+            let mut cfg = self.config.borrow_mut();
+            let Some(c) = cfg.as_mut() else { return };
+            match which {
+                Level::MicGain => c.audio.mic_gain = percent,
+                Level::SpeakerVolume => c.audio.speaker_volume = percent,
+            }
+        }
+        self.send(match which {
+            Level::MicGain => Command::SetMicGain(percent),
+            Level::SpeakerVolume => Command::SetSpeakerVolume(percent),
+        });
+        let gen = self.level_save_gen.get() + 1;
+        self.level_save_gen.set(gen);
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(std::time::Duration::from_secs(1), move || {
+            let Some(app) = weak.upgrade() else { return };
+            if app.level_save_gen.get() != gen {
+                return; // ainda mexendo: a gravação fica para o último ajuste
+            }
+            let (Some(path), Some(cfg)) = (app.path.clone(), app.config.borrow().clone()) else {
+                return;
+            };
+            std::thread::spawn(move || {
+                let _ = cfg.save(&path);
+            });
+        });
     }
 
     fn toggle_connection(self: &Rc<Self>) {
@@ -707,20 +781,57 @@ impl App {
             .unwrap_or_else(|| Config::new("", ""));
         let devices = self.audio_devices.borrow().clone();
         let weak = Rc::downgrade(self);
-        let handle =
-            settings::open(
-                initial,
-                &devices,
-                &self.password_note(),
-                move |saved| match weak.upgrade() {
-                    Some(app) => app.save_settings(saved),
-                    None => Err("o aplicativo está encerrando".into()),
-                },
-            );
+        let weak_mic = Rc::downgrade(self);
+        let handle = settings::open(
+            initial,
+            &devices,
+            &self.password_note(),
+            move |saved| match weak.upgrade() {
+                Some(app) => app.save_settings(saved),
+                None => Err("o aplicativo está encerrando".into()),
+            },
+            move |req| {
+                let Some(app) = weak_mic.upgrade() else {
+                    return;
+                };
+                let refuse = if req.is_none() {
+                    None
+                } else if app.backend.borrow().is_none() {
+                    Some("Conecte-se ao servidor para testar o microfone")
+                } else if !app.model.borrow().calls.is_empty() {
+                    Some("O microfone está em uso pela chamada")
+                } else {
+                    None
+                };
+                match refuse {
+                    Some(msg) => {
+                        app.toast(msg);
+                        if let Some(h) = app.settings.borrow().as_ref() {
+                            h.reset_mic_test();
+                        }
+                    }
+                    None => app.send(Command::MicTest(req)),
+                }
+            },
+            {
+                let weak = Rc::downgrade(self);
+                move |percent| {
+                    if let Some(app) = weak.upgrade() {
+                        app.send(Command::SetMicGain(percent));
+                    }
+                }
+            },
+        );
         let weak = Rc::downgrade(self);
         handle.on_closed(move || {
             if let Some(app) = weak.upgrade() {
                 app.settings.borrow_mut().take();
+                app.send(Command::MicTest(None)); // o teste do microfone não sobrevive à janela
+                                                  // Cancelar: o ganho volta ao valor salvo (se salvou, a sessão reinicia com o novo).
+                let saved = app.config.borrow().as_ref().map(|c| c.audio.mic_gain);
+                if let Some(g) = saved {
+                    app.send(Command::SetMicGain(g));
+                }
             }
         });
         handle.present(&self.w.window);
@@ -840,6 +951,17 @@ impl App {
     // --------------------------------------------------------------- eventos
 
     fn on_event(self: &Rc<Self>, ev: BackendEvent) {
+        if let BackendEvent::CallLevels { mic, speaker } = &ev {
+            self.w.mic_meter.set(*mic);
+            self.w.volume_meter.set(*speaker);
+            return;
+        }
+        if let BackendEvent::MicLevel(level) = &ev {
+            if let Some(h) = self.settings.borrow().as_ref() {
+                h.set_mic_level(*level);
+            }
+            return;
+        }
         if let BackendEvent::AudioDevices(list) = &ev {
             *self.audio_devices.borrow_mut() = list.clone();
             if let Some(h) = self.settings.borrow().as_ref() {
@@ -849,6 +971,11 @@ impl App {
         }
         if matches!(ev, BackendEvent::CallPlaced { .. } | BackendEvent::Error(_)) {
             self.dial_pending.set(false);
+        }
+        if matches!(ev, BackendEvent::Error(_)) {
+            if let Some(h) = self.settings.borrow().as_ref() {
+                h.reset_mic_test();
+            }
         }
         let was_registered = self.model.borrow().registration == Registration::Registered;
         let notices = self.model.borrow_mut().apply(&ev, Instant::now());
@@ -899,6 +1026,22 @@ impl App {
     }
 
     // ---------------------------------------------------------- renderização
+
+    /// Coloca nos controles deslizantes da chamada os valores da configuração.
+    fn sync_levels(&self) {
+        let Some((mic, vol)) = self
+            .config
+            .borrow()
+            .as_ref()
+            .map(|c| (c.audio.mic_gain, c.audio.speaker_volume))
+        else {
+            return;
+        };
+        self.syncing_levels.set(true);
+        self.w.mic_scale.set_value(mic.min(200) as f64);
+        self.w.volume_scale.set_value(vol.min(200) as f64);
+        self.syncing_levels.set(false);
+    }
 
     fn render(&self) {
         let m = self.model.borrow();
@@ -951,6 +1094,8 @@ impl App {
         ));
 
         if no_calls {
+            self.w.mic_meter.reset();
+            self.w.volume_meter.reset();
             // Voltando de uma chamada: já deixa o campo pronto para digitar.
             if w.stack.visible_child_name().as_deref() != Some("dial") {
                 w.entry.grab_focus_without_selecting();
@@ -974,6 +1119,9 @@ impl App {
             return;
         }
 
+        if w.stack.visible_child_name().as_deref() != Some("call") {
+            self.sync_levels();
+        }
         w.stack.set_visible_child_name("call");
         match &cur {
             Some(c) => {
@@ -984,6 +1132,7 @@ impl App {
                 let connected = c.is_connected();
                 w.incoming_controls.set_visible(ringing);
                 w.in_call_controls.set_visible(!ringing);
+                w.levels.set_visible(!ringing);
                 w.keypad_button.set_sensitive(connected);
                 w.mute_button.set_sensitive(connected);
                 w.hold_button.set_sensitive(connected);
@@ -1004,6 +1153,7 @@ impl App {
                 w.peer.set_text("Em espera");
                 w.incoming_controls.set_visible(false);
                 w.in_call_controls.set_visible(false);
+                w.levels.set_visible(false);
                 w.keypad.set_visible(false);
                 w.keypad_button.set_active(false);
             }
@@ -1213,6 +1363,24 @@ impl App {
             });
         }
 
+        // Ganho do microfone e volume do fone: valem na hora e ficam salvos no config.toml.
+        let weak = Rc::downgrade(self);
+        w.mic_scale.connect_value_changed(move |sc| {
+            if let Some(a) = weak.upgrade() {
+                if !a.syncing_levels.get() {
+                    a.set_level(Level::MicGain, sc.value().round() as u32);
+                }
+            }
+        });
+        let weak = Rc::downgrade(self);
+        w.volume_scale.connect_value_changed(move |sc| {
+            if let Some(a) = weak.upgrade() {
+                if !a.syncing_levels.get() {
+                    a.set_level(Level::SpeakerVolume, sc.value().round() as u32);
+                }
+            }
+        });
+
         // Ações usadas pelos botões da tela e da notificação do desktop.
         for (name, f) in [
             ("answer", App::answer as fn(&App)),
@@ -1373,6 +1541,23 @@ fn fill_keypad(grid: &gtk::Grid, on_digit: impl Fn(char) + Clone + 'static) {
         b.connect_clicked(move |_| on_digit(digit));
         grid.attach(&b, (i % 3) as i32, (i / 3) as i32, 1, 1);
     }
+}
+
+/// Linha "ícone + controle deslizante (0–200 %)" da tela de chamada.
+fn level_row(icon: &str, tip: &str, meter: &Meter) -> (gtk::Box, gtk::Scale) {
+    let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 200.0, 5.0);
+    scale.set_value(100.0);
+    scale.set_hexpand(true);
+    scale.set_draw_value(true);
+    scale.set_value_pos(gtk::PositionType::Right);
+    scale.set_format_value_func(|_, v| format!("{v:.0}%"));
+    scale.add_mark(100.0, gtk::PositionType::Bottom, None);
+    scale.set_tooltip_text(Some(tip));
+    let row = gtk::Box::builder().spacing(10).width_request(330).build();
+    row.append(&gtk::Image::from_icon_name(icon));
+    row.append(&scale);
+    row.append(&meter.root);
+    (row, scale)
 }
 
 fn build_widgets(application: &adw::Application) -> Widgets {
@@ -1551,7 +1736,10 @@ fn build_widgets(application: &adw::Application) -> Widgets {
         .spacing(14)
         .halign(gtk::Align::Center)
         .build();
-    let row1 = gtk::Box::builder().spacing(14).build();
+    let row1 = gtk::Box::builder()
+        .spacing(14)
+        .halign(gtk::Align::Center)
+        .build();
     row1.append(&mute_button);
     row1.append(&hold_button);
     row1.append(&keypad_button);
@@ -1564,6 +1752,23 @@ fn build_widgets(application: &adw::Application) -> Widgets {
     row2.append(&transfer_button);
     in_call_controls.append(&row1);
     in_call_controls.append(&row2);
+    let mic_meter = Meter::new("O que você fala (com o ganho)");
+    let volume_meter = Meter::new("O que você ouve (com o volume)");
+    let (mic_row, mic_scale) = level_row(
+        "audio-input-microphone-symbolic",
+        "Ganho do microfone",
+        &mic_meter,
+    );
+    let (volume_row, volume_scale) =
+        level_row("audio-headphones-symbolic", "Volume do fone", &volume_meter);
+    let levels = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(4)
+        .halign(gtk::Align::Center)
+        .margin_top(6)
+        .build();
+    levels.append(&mic_row);
+    levels.append(&volume_row);
 
     // Chamada tocando durante a conversa.
     let waiting_label = gtk::Label::builder().hexpand(true).xalign(0.0).build();
@@ -1632,6 +1837,7 @@ fn build_widgets(application: &adw::Application) -> Widgets {
     call_page.append(&incoming_controls);
     call_page.append(&in_call_controls);
     call_page.append(&call_keypad);
+    call_page.append(&levels);
     call_page.append(&waiting_box);
     call_page.append(&held_box);
     call_page.append(&reg_label_call);
@@ -1687,6 +1893,11 @@ fn build_widgets(application: &adw::Application) -> Widgets {
         quality_button,
         reg_label_call,
         in_call_controls,
+        levels,
+        mic_meter,
+        volume_meter,
+        mic_scale,
+        volume_scale,
         incoming_controls,
         mute_button,
         keypad_button,

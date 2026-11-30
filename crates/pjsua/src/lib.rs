@@ -328,6 +328,11 @@ pub struct Endpoint {
     ring: Mutex<Option<RingPort>>,
     /// Dispositivo próprio do toque, já resolvido na inicialização (`None` = o da chamada).
     ring_device: Option<i32>,
+    /// Teste do microfone (medidor de nível) em andamento.
+    mic: Mutex<Option<MicMonitor>>,
+    /// Ganho do microfone (1.0 = sem alteração) e estado do mudo; juntos definem o nível do slot 0.
+    mic_gain: std::sync::atomic::AtomicU32,
+    mic_muted: AtomicBool,
     /// Transporte único criado na inicialização. As contas ficam presas a ele: sem isso o PJSIP
     /// manda SUBSCRIBE/INVITE por UDP quando a URI não diz o transporte (e derruba o processo
     /// numa asserção interna se o UDP não existe).
@@ -349,6 +354,9 @@ impl Endpoint {
             Ok(transport_id) => Ok((
                 Endpoint {
                     ring: Mutex::new(None),
+                    mic: Mutex::new(None),
+                    mic_gain: std::sync::atomic::AtomicU32::new(1.0f32.to_bits()),
+                    mic_muted: AtomicBool::new(false),
                     // Nome que não resolve: o toque cai no dispositivo da chamada.
                     // SAFETY: o pjsua acabou de ser iniciado.
                     ring_device: cfg.ringtone_device.as_deref().and_then(|spec| unsafe {
@@ -608,13 +616,97 @@ impl Endpoint {
         Ok(())
     }
 
+    /// Começa a medir o nível do microfone (`None` = padrão do sistema), sem chamada. A medição
+    /// abre o dispositivo escolhido por conta própria, então serve para testar uma escolha
+    /// antes de salvá-la. Trocar de dispositivo reinicia a medição.
+    pub fn start_mic_monitor(&self, device: Option<&str>) -> Result<()> {
+        register_current_thread();
+        let id = match device {
+            // SAFETY: o pjsua está iniciado (existe um Endpoint).
+            Some(spec) => unsafe { resolve_device(&enum_audio_devices()?, spec, true)? },
+            None => -1, // PJMEDIA_AUD_DEFAULT_CAPT_DEV
+        };
+        let mut cur = self.mic.lock().unwrap();
+        if let Some(old) = cur.take() {
+            // SAFETY: criado por `MicMonitor::start`, ainda não destruído.
+            unsafe { old.stop() };
+        }
+        // SAFETY: idem.
+        *cur = Some(unsafe { MicMonitor::start(id)? });
+        Ok(())
+    }
+
+    pub fn stop_mic_monitor(&self) {
+        register_current_thread();
+        if let Some(m) = self.mic.lock().unwrap().take() {
+            // SAFETY: criado por `MicMonitor::start`, ainda não destruído.
+            unsafe { m.stop() };
+        }
+    }
+
+    /// Níveis de áudio da conversa, de 0.0 a 1.0: `(microfone, fone)`. O microfone já vem com
+    /// o ganho e o mudo aplicados; o fone, com o volume. Só têm sinal com o som aberto
+    /// (durante uma chamada).
+    pub fn call_levels(&self) -> (f32, f32) {
+        register_current_thread();
+        let (mut tx, mut rx) = (0u32, 0u32);
+        // SAFETY: slot 0 é sempre o dispositivo de som; os ponteiros são locais.
+        let r = unsafe { sys::pjsua_conf_get_signal_level(0, &mut tx, &mut rx) };
+        if r != 0 {
+            return (0.0, 0.0);
+        }
+        // Escala 0-255 do bridge (tipo μ-law). `rx` vem do microfone e `tx` vai ao fone.
+        (rx as f32 / 255.0, tx as f32 / 255.0)
+    }
+
+    /// Nível do microfone (0.0 a 1.0) desde a última leitura; 0.0 sem medição.
+    pub fn mic_level(&self) -> f32 {
+        match self.mic.lock().unwrap().as_ref() {
+            Some(m) => peak_to_level(m.peak().swap(0, Ordering::Relaxed) as f32 * self.mic_gain()),
+            None => 0.0,
+        }
+    }
+
     /// Silencia/reativa o microfone (afeta todas as chamadas).
     pub fn set_mic_muted(&self, muted: bool) -> Result<()> {
+        self.mic_muted.store(muted, Ordering::Relaxed);
+        self.apply_mic_level()
+    }
+
+    /// Ganho do microfone: 1.0 = sem alteração, até 2.0 (+6 dB). Vale para as chamadas e
+    /// para o medidor de nível.
+    pub fn set_mic_gain(&self, gain: f32) -> Result<()> {
+        self.mic_gain
+            .store(gain.clamp(0.0, MAX_MIC_GAIN).to_bits(), Ordering::Relaxed);
+        self.apply_mic_level()
+    }
+
+    /// Volume do fone/alto-falante: 1.0 = sem alteração, até 2.0 (+6 dB). Vale para as
+    /// chamadas (e para o toque, quando ele sai pelo mesmo dispositivo da chamada).
+    pub fn set_speaker_volume(&self, volume: f32) -> Result<()> {
         register_current_thread();
         // SAFETY: o slot 0 é sempre o dispositivo de som do conference bridge.
         check(
-            unsafe { sys::pjsua_conf_adjust_rx_level(0, if muted { 0.0 } else { 1.0 }) },
-            "mute",
+            unsafe { sys::pjsua_conf_adjust_tx_level(0, volume.clamp(0.0, MAX_MIC_GAIN)) },
+            "volume do fone",
+        )
+    }
+
+    fn mic_gain(&self) -> f32 {
+        f32::from_bits(self.mic_gain.load(Ordering::Relaxed))
+    }
+
+    fn apply_mic_level(&self) -> Result<()> {
+        register_current_thread();
+        let level = if self.mic_muted.load(Ordering::Relaxed) {
+            0.0
+        } else {
+            self.mic_gain()
+        };
+        // SAFETY: o slot 0 é sempre o dispositivo de som do conference bridge.
+        check(
+            unsafe { sys::pjsua_conf_adjust_rx_level(0, level) },
+            "ganho do microfone",
         )
     }
 
@@ -664,6 +756,10 @@ impl Endpoint {
 impl Drop for Endpoint {
     fn drop(&mut self) {
         register_current_thread();
+        if let Some(m) = self.mic.lock().unwrap().take() {
+            // SAFETY: o pjsua ainda existe; o medidor precisa sair antes de `pjsua_destroy`.
+            unsafe { m.stop() };
+        }
         if let Some(r) = self.ring.lock().unwrap().take() {
             // SAFETY: o pjsua ainda existe; o toque precisa sair antes de `pjsua_destroy`.
             unsafe { r.stop() };
@@ -676,6 +772,9 @@ impl Drop for Endpoint {
         IN_USE.store(false, Ordering::SeqCst);
     }
 }
+
+/// Maior ganho/volume aceito (o bridge do pjsua guarda o nível em 8 bits: 2.0 = +6 dB).
+pub const MAX_MIC_GAIN: f32 = 2.0;
 
 /// Toques que o programa sabe tocar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -776,6 +875,113 @@ impl RingPort {
         }
         if !self.port.is_null() {
             sys::pjmedia_port_destroy(self.port);
+        }
+        sys::pj_pool_release(self.pool);
+    }
+}
+
+/// Pico de amplitude (0..32768) → 0.0..1.0 numa escala em dB (-60 dB a 0 dB).
+fn peak_to_level(peak: f32) -> f32 {
+    if peak <= 0.0 {
+        return 0.0;
+    }
+    let db = 20.0 * (peak / 32768.0).log10();
+    ((db + 60.0) / 60.0).clamp(0.0, 1.0)
+}
+
+/// Medidor de nível: um `pjmedia_snd_port` de captura ligado a uma porta nossa que só
+/// guarda o maior valor visto.
+struct MicMonitor {
+    pool: *mut sys::pj_pool_t,
+    snd: *mut sys::pjmedia_snd_port,
+    port: *mut sys::pjmedia_port,
+}
+
+// SAFETY: só é usado sob o `Mutex` do Endpoint; o pico é atômico.
+unsafe impl Send for MicMonitor {}
+
+unsafe extern "C" fn mic_put_frame(
+    port: *mut sys::pjmedia_port,
+    frame: *mut sys::pjmedia_frame,
+) -> sys::pj_status_t {
+    let f = &*frame;
+    if f.buf.is_null() || f.type_ != sys::pjmedia_frame_type_PJMEDIA_FRAME_TYPE_AUDIO {
+        return 0;
+    }
+    let peak = &*((*port).port_data.pdata as *const std::sync::atomic::AtomicU32);
+    let samples = std::slice::from_raw_parts(f.buf as *const i16, f.size / 2);
+    let max = samples
+        .iter()
+        .map(|s| s.unsigned_abs() as u32)
+        .max()
+        .unwrap_or(0);
+    peak.fetch_max(max, Ordering::Relaxed);
+    0
+}
+
+impl MicMonitor {
+    const RATE: u32 = 16000;
+    const FRAME: u32 = 320; // 20 ms
+
+    fn peak(&self) -> &std::sync::atomic::AtomicU32 {
+        // SAFETY: `pdata` aponta para o AtomicU32 criado em `start`, vivo até `stop`.
+        unsafe { &*((*self.port).port_data.pdata as *const std::sync::atomic::AtomicU32) }
+    }
+
+    unsafe fn start(device: i32) -> Result<MicMonitor> {
+        let pool = sys::pjsua_pool_create(c"micmon".as_ptr(), 1024, 1024);
+        if pool.is_null() {
+            return Err(Error::msg("microfone", "sem memória"));
+        }
+        let port = sys::pj_pool_alloc(pool, std::mem::size_of::<sys::pjmedia_port>())
+            as *mut sys::pjmedia_port;
+        ptr::write_bytes(port, 0, 1);
+        let name = to_pj("micmon");
+        // 'M' 'L' 'V' 'L': assinatura qualquer, só precisa ser única entre as portas.
+        let sig = u32::from_be_bytes(*b"MLVL");
+        let mut r = sys::pjmedia_port_info_init(
+            &mut (*port).info,
+            &name,
+            sig,
+            Self::RATE,
+            1,
+            16,
+            Self::FRAME,
+        );
+        let mut snd: *mut sys::pjmedia_snd_port = ptr::null_mut();
+        if r == 0 {
+            let peak = Box::into_raw(Box::new(std::sync::atomic::AtomicU32::new(0)));
+            (*port).port_data.pdata = peak as *mut _;
+            (*port).put_frame = Some(mic_put_frame);
+            r = sys::pjmedia_snd_port_create_rec(
+                pool,
+                device,
+                Self::RATE,
+                1,
+                Self::FRAME,
+                16,
+                0,
+                &mut snd,
+            );
+            if r == 0 {
+                r = sys::pjmedia_snd_port_connect(snd, port);
+            }
+        }
+        let m = MicMonitor { pool, snd, port };
+        if r != 0 {
+            m.stop();
+            return check(r, "teste do microfone").map(|_| unreachable!());
+        }
+        Ok(m)
+    }
+
+    unsafe fn stop(self) {
+        if !self.snd.is_null() {
+            sys::pjmedia_snd_port_destroy(self.snd);
+        }
+        let pdata = (*self.port).port_data.pdata as *mut std::sync::atomic::AtomicU32;
+        if !pdata.is_null() {
+            drop(Box::from_raw(pdata));
         }
         sys::pj_pool_release(self.pool);
     }

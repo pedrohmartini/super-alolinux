@@ -27,6 +27,13 @@ pub enum Command {
     SetMuted(bool),
     /// Passa a monitorar o estado (BLF) destes ramais, no lugar dos que já eram monitorados.
     Watch(Vec<String>),
+    /// Teste do microfone: `Some(dispositivo)` começa (`Some(None)` = padrão do sistema),
+    /// `None` termina. Envia [`BackendEvent::MicLevel`] enquanto durar.
+    MicTest(Option<Option<String>>),
+    /// Ganho do microfone em % (100 = sem alteração, até 200), valendo na hora.
+    SetMicGain(u32),
+    /// Volume do fone/alto-falante em % (100 = sem alteração, até 200), valendo na hora.
+    SetSpeakerVolume(u32),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -47,6 +54,13 @@ pub enum BackendEvent {
     Stats {
         call_id: CallId,
         stats: pjsua::CallStats,
+    },
+    /// Nível do microfone (0.0 a 1.0) durante o teste do microfone.
+    MicLevel(f32),
+    /// Níveis do áudio da conversa (0.0 a 1.0), a cada ~100 ms enquanto há chamada atendida.
+    CallLevels {
+        mic: f32,
+        speaker: f32,
     },
     /// Falha de um comando (mensagem pronta para o usuário).
     Error(String),
@@ -159,19 +173,36 @@ impl Backend {
                 }
                 let mut rings = RingTracker::default();
                 let mut ring_now: Option<Ringtone> = None;
+                let mut mic_testing = false;
+                const MIC_POLL: Duration = Duration::from_millis(60);
+                let mut next_mic = Instant::now();
                 let mut watched: Vec<(String, pjsua::BuddyId)> = Vec::new();
                 // Chamadas com conversa em andamento, para medir a qualidade do áudio.
                 let mut talking: HashSet<CallId> = HashSet::new();
                 let interval = Duration::from_secs(crate::quality::SAMPLE_INTERVAL_SECS);
                 let mut next_sample = Instant::now() + interval;
                 loop {
-                    let msg = match rx
-                        .recv_timeout(next_sample.saturating_duration_since(Instant::now()))
+                    let polling = mic_testing || !talking.is_empty();
+                    let wake = if polling {
+                        next_sample.min(next_mic)
+                    } else {
+                        next_sample
+                    };
+                    let msg = match rx.recv_timeout(wake.saturating_duration_since(Instant::now()))
                     {
                         Ok(msg) => Some(msg),
                         Err(RecvTimeoutError::Timeout) => None,
                         Err(RecvTimeoutError::Disconnected) => break,
                     };
+                    if polling && Instant::now() >= next_mic {
+                        next_mic = Instant::now() + MIC_POLL;
+                        if mic_testing {
+                            on_event(BackendEvent::MicLevel(session.mic_level()));
+                        } else {
+                            let (mic, speaker) = session.call_levels();
+                            on_event(BackendEvent::CallLevels { mic, speaker });
+                        }
+                    }
                     if Instant::now() >= next_sample {
                         next_sample = Instant::now() + interval;
                         for &call_id in &talking {
@@ -213,7 +244,20 @@ impl Backend {
                         Msg::Cmd(Command::Watch(numbers)) => {
                             sync_watch(&session, &mut watched, numbers, &on_event)
                         }
+                        Msg::Cmd(Command::MicTest(req)) => {
+                            mic_testing = req.is_some();
+                            if let Err(e) = session.mic_test(req.as_ref().map(|d| d.as_deref())) {
+                                mic_testing = false;
+                                on_event(BackendEvent::Error(format!("Teste do microfone: {e}")));
+                            }
+                            next_mic = Instant::now();
+                        }
                         Msg::Cmd(cmd) => {
+                            // Chamada nova usa o microfone: o teste termina.
+                            if mic_testing && matches!(cmd, Command::Call(_) | Command::Answer(_)) {
+                                mic_testing = false;
+                                let _ = session.mic_test(None);
+                            }
                             rings.on_command(&cmd);
                             run_command(&session, cmd, &on_event)
                         }
@@ -302,7 +346,17 @@ fn run_command(session: &Session, cmd: Command, on_event: &impl Fn(BackendEvent)
                 err("Não foi possível enviar o tom", e);
             }
         }
-        Command::Watch(_) => {} // tratado no laço principal
+        Command::Watch(_) | Command::MicTest(_) => {}
+        Command::SetSpeakerVolume(v) => {
+            if let Err(e) = session.set_speaker_volume(v) {
+                err("Não foi possível ajustar o volume", e);
+            }
+        }
+        Command::SetMicGain(g) => {
+            if let Err(e) = session.set_mic_gain(g) {
+                err("Não foi possível ajustar o ganho", e);
+            }
+        } // tratados no laço principal
         Command::SetMuted(m) => {
             if let Err(e) = session.set_muted(m) {
                 err("Não foi possível alterar o microfone", e);
