@@ -223,7 +223,35 @@ fn star_button(contact: &Contact) -> gtk::Button {
     )
 }
 
+/// Quantas sugestões a tela de discagem mostra.
+const MAX_SUGGESTIONS: usize = 3;
+
 impl App {
+    /// Sugestões sob medida para o texto do campo de discagem: clicar preenche o número, o
+    /// botão liga.
+    pub(super) fn render_suggestions(&self) {
+        let list = &self.w.suggestions;
+        clear_list(list);
+        let query = self.w.entry.text();
+        let contacts = self.contacts.borrow();
+        let found = contacts.suggest(&query, MAX_SUGGESTIONS);
+        list.set_visible(!found.is_empty());
+        for (c, n) in found {
+            let number = normalize(&n.number);
+            let row = list_row(&c.name, &format!("{} {}", n.kind.label(), n.number));
+            row.set_activatable(true);
+            row.set_action_target_value(Some(&number.to_variant()));
+            row.set_action_name(Some("app.fill-number"));
+            row.add_suffix(&action_button(
+                "call-start-symbolic",
+                "Ligar",
+                "app.call-number",
+                &number,
+            ));
+            list.append(&row);
+        }
+    }
+
     pub(super) fn render_favorites(&self) {
         let list = &self.w.favorites_list;
         clear_list(list);

@@ -43,6 +43,8 @@ struct Widgets {
     connect_button: gtk::Button,
     entry: gtk::Entry,
     dial_button: gtk::Button,
+    /// Contatos que casam com o que está no campo de discagem.
+    suggestions: gtk::ListBox,
     /// Aparece quando há recados novos na caixa postal; liga para o acesso à caixa postal.
     voicemail_button: gtk::Button,
     // página de chamada
@@ -435,6 +437,12 @@ impl App {
 
     fn dial(&self) {
         let target = self.w.entry.text().trim().to_string();
+        // Digitou um nome: preenche o número sugerido; o segundo Enter liga.
+        let completion = self.contacts.borrow().completion(&target);
+        if let Some(number) = completion {
+            self.fill_dial(&number);
+            return;
+        }
         if target.is_empty() || self.dial_pending.get() || !self.model.borrow().can_dial() {
             return;
         }
@@ -537,6 +545,11 @@ impl App {
             self.toast(&format!("Em chamada. Destino recebido: {target}"));
             return;
         }
+        self.fill_dial(target);
+    }
+
+    /// Coloca um destino no campo de discagem, com o cursor no fim, sem ligar.
+    fn fill_dial(&self, target: &str) {
         self.w.entry.set_text(target);
         self.w.entry.set_position(-1);
         self.w.entry.grab_focus_without_selecting();
@@ -608,6 +621,7 @@ impl App {
             .set_sensitive(!self.history.borrow().entries.is_empty());
 
         drop(contacts);
+        self.render_suggestions();
         self.render_favorites();
         self.render_contacts();
     }
@@ -1257,6 +1271,7 @@ impl App {
             weak,
             move |_| {
                 if let Some(a) = weak.upgrade() {
+                    a.render_suggestions();
                     a.render();
                 }
             }
@@ -1319,6 +1334,10 @@ impl App {
             ("toggle-contact-favorite", App::toggle_contact_favorite),
             ("edit-contact", App::edit_contact),
             ("save-contact", App::save_number_dialog),
+            (
+                "fill-number",
+                (|a: &Rc<App>, n: &str| a.fill_dial(n)) as fn(&Rc<App>, &str),
+            ),
         ] {
             let action = gio::SimpleAction::new(name, Some(glib::VariantTy::STRING));
             let weak = Rc::downgrade(self);
@@ -1630,12 +1649,11 @@ fn build_widgets(application: &adw::Application) -> Widgets {
 
     let dial_page = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .spacing(18)
-        .margin_top(24)
+        .spacing(14)
+        .margin_top(12)
         .margin_bottom(24)
         .margin_start(24)
         .margin_end(24)
-        .valign(gtk::Align::Center)
         .build();
     let voicemail_button = gtk::Button::builder()
         .halign(gtk::Align::Center)
@@ -1674,6 +1692,23 @@ fn build_widgets(application: &adw::Application) -> Widgets {
     account_button.set_margin_start(6);
     account_button.set_margin_top(2);
     account_button.set_margin_bottom(2);
+    // As sugestões ocupam a sobra de espaço acima do campo e rolam se faltar: assim o campo
+    // e o teclado não saem do lugar enquanto se digita.
+    let suggestions = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .valign(gtk::Align::End)
+        .margin_bottom(4) // espaço para a sombra do cartão dentro da área rolável
+        .margin_start(2)
+        .margin_end(2)
+        .visible(false)
+        .build();
+    suggestions.add_css_class("boxed-list");
+    let suggestions_area = gtk::ScrolledWindow::builder()
+        .child(&suggestions)
+        .vexpand(true)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .build();
+    dial_page.append(&suggestions_area);
     dial_page.append(&reg_label);
     dial_page.append(&voicemail_button);
     dial_page.append(&entry);
@@ -1964,6 +1999,7 @@ fn build_widgets(application: &adw::Application) -> Widgets {
         connect_button,
         entry,
         dial_button,
+        suggestions,
         voicemail_button,
         avatar,
         peer,

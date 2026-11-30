@@ -231,6 +231,64 @@ impl Contacts {
             .to_string()
     }
 
+    /// Sugestões para o que está sendo digitado na tela de discagem, com o número a ligar.
+    /// Por número: o que casa (começo antes do meio). Por nome ou empresa: o principal
+    /// (começo de palavra antes do meio). Favoritos vêm primeiro entre iguais.
+    pub fn suggest(&self, query: &str, limit: usize) -> Vec<(&Contact, &PhoneNumber)> {
+        let query = query.trim();
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let (text, digits) = (fold(query), normalize(query));
+        let by_number = is_phone_like(query);
+        let mut found: Vec<_> = self
+            .search("")
+            .into_iter()
+            .filter_map(|c| {
+                if by_number {
+                    let starts = |n: &&PhoneNumber| normalize(&n.number).starts_with(&digits);
+                    let contains = |n: &&PhoneNumber| normalize(&n.number).contains(&digits);
+                    match c.numbers.iter().find(starts) {
+                        Some(n) => Some((0, c, n)),
+                        None => c.numbers.iter().find(contains).map(|n| (1, c, n)),
+                    }
+                } else {
+                    if !c.matches(&text, "") {
+                        return None;
+                    }
+                    let word = |s: &str| {
+                        let s = fold(s);
+                        s.starts_with(&text) || s.contains(&format!(" {text}"))
+                    };
+                    let rank = u8::from(!(word(&c.name) || word(&c.company)));
+                    c.primary().map(|n| (rank, c, n))
+                }
+            })
+            .collect();
+        // Ordenação estável: preserva a ordem alfabética.
+        found.sort_by_key(|(rank, c, _)| (*rank, !c.favorite));
+        found
+            .into_iter()
+            .take(limit)
+            .map(|(_, c, n)| (c, n))
+            .collect()
+    }
+
+    /// Quando se digita um nome e manda ligar: o número da primeira sugestão, para preencher
+    /// o campo. `None` se o texto já é um número, um endereço SIP ou um número cadastrado.
+    pub fn completion(&self, typed: &str) -> Option<String> {
+        let typed = typed.trim();
+        if is_phone_like(typed)
+            || typed.contains(['@', ':'])
+            || self.find_by_number(typed).is_some()
+        {
+            return None;
+        }
+        self.suggest(typed, 1)
+            .first()
+            .map(|(_, n)| normalize(&n.number))
+    }
+
     /// Em ordem alfabética (sem diferenciar maiúsculas e acentos), filtrados por nome, empresa
     /// ou parte do número. Consulta vazia devolve todos.
     pub fn search(&self, query: &str) -> Vec<&Contact> {
@@ -458,6 +516,44 @@ mod tests {
         assert_eq!(c.display_name("1002", "Ramal 1002"), "Ana");
         assert_eq!(c.display_name("1003", "Bia PBX"), "Bia PBX");
         assert_eq!(c.display_name("", ""), "");
+    }
+
+    #[test]
+    fn suggestions_rank_prefix_then_favorites() {
+        let mut c = Contacts::default();
+        c.upsert(contact("Ana", &["2100"])).unwrap();
+        c.upsert(contact("Bia Santana", &["1002", "11900000000"]))
+            .unwrap();
+        let mut caio = contact("Caio", &["1003"]);
+        caio.favorite = true;
+        c.upsert(caio).unwrap();
+        let got = |q: &str, limit| -> Vec<String> {
+            c.suggest(q, limit)
+                .iter()
+                .map(|(x, n)| format!("{} {}", x.name, n.number))
+                .collect()
+        };
+        assert!(got("", 4).is_empty());
+        assert!(got("  ", 4).is_empty());
+        assert_eq!(got("100", 4), ["Caio 1003", "Bia Santana 1002", "Ana 2100"]);
+        assert_eq!(got("100", 1), ["Caio 1003"]);
+        assert_eq!(got("(11) 9", 4), ["Bia Santana 11900000000"]);
+        assert_eq!(got("ana", 4), ["Ana 2100", "Bia Santana 1002"]);
+        assert_eq!(got("sant", 4), ["Bia Santana 1002"]);
+        assert!(got("zzz", 4).is_empty());
+    }
+
+    #[test]
+    fn completion_only_for_names() {
+        let mut c = Contacts::default();
+        c.upsert(contact("Ana", &["10-02"])).unwrap();
+        c.upsert(contact("Suporte", &["ana.ti"])).unwrap();
+        assert_eq!(c.completion(" an ").as_deref(), Some("1002"));
+        assert_eq!(c.completion("10"), None);
+        assert_eq!(c.completion("ana.ti"), None);
+        assert_eq!(c.completion("sip:ana@pbx"), None);
+        assert_eq!(c.completion("zzz"), None);
+        assert_eq!(c.completion(""), None);
     }
 
     #[test]
