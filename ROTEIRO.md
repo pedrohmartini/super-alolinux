@@ -183,6 +183,15 @@ Base para integrações (a primeira prevista: sistema de chamados) sem mexer na 
 - **Testado** em 2026-12-01: testes unitários (plugin travado, que encerra, sem permissão de execução, links na pasta, manifesto inválido); Asterisk do Docker; janela em X virtual num container Ubuntu 24.04 (ligar o plugin, recusar uma chamada, atender outra e sair no meio dela, remover, adicionar pela escolha de pasta).
 - **Não testado:** desktop real (GNOME/KDE, seletor de pasta pelo portal), FreePBX real, o pacote `.deb` com plugins. O CLI não executa plugins. O exemplo não vai no `.deb`.
 
+## Gravação de chamadas (feito)
+
+Botão **REC** na tela da chamada (só habilita com a chamada atendida). Gravador WAV do pjsua: microfone (slot 0, já com ganho e mudo) e chamada ligados à mesma porta, 16 kHz mono 16 bits (cerca de 1,9 MB por minuto). Arquivo `AAAA-MM-DD_HH-MM-SS_<número>.wav` (0600, nunca sobrescreve) em `<Músicas>/Super AloLinux` (`ALOLINUX_RECORDINGS_DIR` desvia nos testes).
+
+- A gravação é por chamada. Em espera (nossa), o microfone e a chamada saem do gravador, para uma consulta em paralelo não entrar no arquivo; volta ao retomar. Termina ao desligar ou ao sair do programa.
+- **Limitações:** o cabeçalho do WAV só é preenchido ao terminar; se o processo for morto (queda, `kill`, desligar a sessão), o arquivo fica com o cabeçalho incompleto. A CLI não grava. Não há aviso sonoro ao outro lado: informar a gravação é responsabilidade de quem grava.
+- **Testado:** Asterisk do Docker (`backend_e2e`: gravar, espera e retomada, desligar; sair no meio da chamada com áudio do ramal 601).
+- **Não testado:** microfone real; ouvir o arquivo; FreePBX real.
+
 ## Monitoramento de desempenho (feito)
 
 Como no super-rdp, mas para voz: o ícone de sinal na barra de título aparece durante a conversa (cor e ícone pela nota); o clique abre um gráfico dos últimos 5 minutos (latência, jitter, perda) e o resumo (latência atual/média/mín-máx, jitter, perda, MOS, codec, criptografia). Ao desligar, o aviso inclui "qualidade boa, perda 0,2 %".

@@ -7,6 +7,7 @@ pub mod contacts;
 pub mod plugins;
 pub mod quality;
 pub mod reconnect;
+pub mod recording;
 pub mod secrets;
 pub mod session;
 pub mod store;

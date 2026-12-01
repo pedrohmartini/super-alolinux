@@ -8,6 +8,8 @@
 .call-state { opacity: 0.75; }
 .answer-button { background: @success_bg_color; color: @success_fg_color; }
 .hangup-button { background: @destructive_bg_color; color: @destructive_fg_color; }
+.record-button { font-size: 1rem; color: @error_color; }
+.record-button.recording { background: @destructive_bg_color; color: @destructive_fg_color; }
 .status-warn { color: @warning_color; }
 button.toggle-active:checked { background: @success_bg_color; color: @success_fg_color; }
 

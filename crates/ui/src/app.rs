@@ -32,6 +32,17 @@ const NOTIFICATION_ID: &str = "incoming-call";
 /// Conclui o salvamento: recebe o resultado do chaveiro (`None` = ainda sem resposta).
 type FinishSave = dyn Fn(Option<Result<(), String>>);
 
+/// Pasta das gravações: `$ALOLINUX_RECORDINGS_DIR` (testes) ou `Super AloLinux` dentro da
+/// pasta de músicas do usuário.
+fn recordings_dir() -> PathBuf {
+    if let Some(d) = std::env::var_os("ALOLINUX_RECORDINGS_DIR") {
+        return PathBuf::from(d);
+    }
+    glib::user_special_dir(glib::UserDirectory::Music)
+        .unwrap_or_else(glib::home_dir)
+        .join("Super AloLinux")
+}
+
 struct Widgets {
     window: adw::ApplicationWindow,
     toasts: adw::ToastOverlay,
@@ -66,6 +77,7 @@ struct Widgets {
     incoming_controls: gtk::Box,
     mute_button: gtk::ToggleButton,
     keypad_button: gtk::ToggleButton,
+    record_button: gtk::Button,
     hold_button: gtk::Button,
     add_button: gtk::Button,
     transfer_button: gtk::Button,
@@ -755,6 +767,61 @@ impl App {
         self.send(Command::SetMuted(muted));
     }
 
+    /// Começa ou para a gravação da chamada em conversa.
+    fn toggle_recording(&self) {
+        let (id, number, recording) = {
+            let m = self.model.borrow();
+            let Some(c) = m.current().filter(|c| c.is_connected()) else {
+                return;
+            };
+            (c.id, c.number.clone(), m.is_recording(c.id))
+        };
+        if recording {
+            self.send(Command::StopRecording(id));
+            return;
+        }
+        let when = glib::DateTime::now_local()
+            .and_then(|d| d.format("%Y-%m-%d_%H-%M-%S"))
+            .map(|s| s.to_string())
+            .unwrap_or_default();
+        self.send(Command::StartRecording {
+            call_id: id,
+            dir: recordings_dir(),
+            name: alolinux_core::recording::file_stem(&when, &number),
+        });
+    }
+
+    /// Abre a pasta das gravações no gerenciador de arquivos (criando-a, se preciso).
+    fn open_recordings(self: &Rc<Self>) {
+        let dir = recordings_dir();
+        let (tx, rx) = async_channel::bounded(1);
+        {
+            let dir = dir.clone();
+            std::thread::spawn(move || {
+                use std::os::unix::fs::DirBuilderExt;
+                let made = std::fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(&dir);
+                let _ = tx.send_blocking(made);
+            });
+        }
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let Ok(made) = rx.recv().await else { return };
+            let Some(app) = weak.upgrade() else { return };
+            let fail = |e: String| format!("Não foi possível abrir {}: {e}", dir.display());
+            if let Err(e) = made {
+                app.toast(&fail(e.to_string()));
+                return;
+            }
+            let launcher = gtk::FileLauncher::new(Some(&gio::File::for_path(&dir)));
+            if let Err(e) = launcher.launch_future(Some(&app.w.window)).await {
+                app.toast(&fail(e.to_string()));
+            }
+        });
+    }
+
     fn press_digit(&self, digit: char) {
         let call_id = self
             .model
@@ -1058,6 +1125,13 @@ impl App {
                     "Novo recado na caixa postal ({new} {})",
                     if new == 1 { "nova" } else { "novas" }
                 )),
+                Notice::RecordingSaved(path) => {
+                    eprintln!("gravação salva em {}", path.display());
+                    let toast = adw::Toast::new("Gravação salva");
+                    toast.set_button_label(Some("Abrir pasta"));
+                    toast.set_action_name(Some("app.open-recordings"));
+                    self.w.toasts.add_toast(toast);
+                }
                 Notice::Error(msg) => self.toast(&msg),
             }
         }
@@ -1129,8 +1203,14 @@ impl App {
         let cur = m.current().cloned();
         let waiting = m.waiting().cloned();
         let held: Vec<CallInfo> = m.held().cloned().collect();
+        let paused: Vec<CallId> = held
+            .iter()
+            .map(|c| c.id)
+            .filter(|id| m.is_recording(*id))
+            .collect();
         let (can_add, muted, no_calls) = (m.can_add_call(), m.muted, m.calls.is_empty());
         let can_dial = m.can_dial();
+        let recording = cur.as_ref().is_some_and(|c| m.is_recording(c.id));
         let registered = m.registration == Registration::Registered;
         let new_voicemails = m.mwi.new;
         drop(m);
@@ -1184,6 +1264,14 @@ impl App {
                 w.keypad_button.set_sensitive(connected);
                 w.mute_button.set_sensitive(connected);
                 w.hold_button.set_sensitive(connected);
+                w.record_button.set_sensitive(connected);
+                if recording {
+                    w.record_button.add_css_class("recording");
+                    w.record_button.set_tooltip_text(Some("Parar a gravação"));
+                } else {
+                    w.record_button.remove_css_class("recording");
+                    w.record_button.set_tooltip_text(Some("Gravar a chamada"));
+                }
                 w.transfer_button.set_sensitive(connected);
                 w.add_button
                     .set_sensitive(can_add && !self.dial_pending.get());
@@ -1223,7 +1311,15 @@ impl App {
         for c in &held {
             let row = gtk::Box::builder().spacing(8).build();
             let label = gtk::Label::builder()
-                .label(format!("{} • em espera", self.call_name(c)))
+                .label(format!(
+                    "{} • em espera{}",
+                    self.call_name(c),
+                    if paused.contains(&c.id) {
+                        " • gravação pausada"
+                    } else {
+                        ""
+                    }
+                ))
                 .hexpand(true)
                 .xalign(0.0)
                 .ellipsize(gtk::pango::EllipsizeMode::End)
@@ -1255,7 +1351,11 @@ impl App {
         self.render_quality();
         let m = self.model.borrow();
         if let Some(c) = m.current() {
-            self.w.state.set_text(&call_state_text(c, Instant::now()));
+            let mut text = call_state_text(c, Instant::now());
+            if m.is_recording(c.id) {
+                text.push_str(" • Gravando");
+            }
+            self.w.state.set_text(&text);
         } else if !m.calls.is_empty() {
             self.w.state.set_text("Retome uma chamada abaixo");
         }
@@ -1331,6 +1431,15 @@ impl App {
             move |_| {
                 if let Some(a) = weak.upgrade() {
                     a.hold();
+                }
+            }
+        ));
+        w.record_button.connect_clicked(glib::clone!(
+            #[strong]
+            weak,
+            move |_| {
+                if let Some(a) = weak.upgrade() {
+                    a.toggle_recording();
                 }
             }
         ));
@@ -1466,6 +1575,7 @@ impl App {
             ("settings", App::open_settings as fn(&Rc<App>)),
             ("toggle-connection", App::toggle_connection),
             ("plugins", |a: &Rc<App>| a.open_plugins()),
+            ("open-recordings", App::open_recordings),
             ("about", |a: &Rc<App>| a.show_about()),
         ] {
             let action = gio::SimpleAction::new(name, None);
@@ -1846,6 +1956,13 @@ fn build_widgets(application: &adw::Application) -> Widgets {
     let hold_button = round("media-playback-pause-symbolic", "Colocar em espera");
     let add_button = round("list-add-symbolic", "Nova chamada");
     let transfer_button = round("go-next-symbolic", "Transferir");
+    let record_button = gtk::Button::builder()
+        .label("REC")
+        .tooltip_text("Gravar a chamada")
+        .build();
+    record_button.add_css_class("circular");
+    record_button.add_css_class("keypad-button");
+    record_button.add_css_class("record-button");
     let hangup_button = gtk::Button::builder()
         .icon_name("call-stop-symbolic")
         .tooltip_text("Desligar")
@@ -1867,6 +1984,7 @@ fn build_widgets(application: &adw::Application) -> Widgets {
     row1.append(&mute_button);
     row1.append(&hold_button);
     row1.append(&keypad_button);
+    row1.append(&record_button);
     let row2 = gtk::Box::builder()
         .spacing(14)
         .halign(gtk::Align::Center)
@@ -1993,6 +2111,10 @@ fn build_widgets(application: &adw::Application) -> Widgets {
     let menu = gio::Menu::new();
     menu.append(Some("Configurações"), Some("app.settings"));
     menu.append(Some("Plugins"), Some("app.plugins"));
+    menu.append(
+        Some("Abrir pasta de gravações"),
+        Some("app.open-recordings"),
+    );
     menu.append(Some("Sobre"), Some("app.about"));
     menu.append(Some("Sair"), Some("app.quit"));
     let menu_button = gtk::MenuButton::builder()
@@ -2045,6 +2167,7 @@ fn build_widgets(application: &adw::Application) -> Widgets {
         incoming_controls,
         mute_button,
         keypad_button,
+        record_button,
         hold_button,
         add_button,
         transfer_button,

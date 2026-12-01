@@ -23,6 +23,10 @@ export ALOLINUX_PASSWORD='senha-do-ramal'
 ```
 Digite o número (ou use o teclado) e `Enter`. Na primeira execução a tela de **Configurações** abre sozinha (depois: menu ☰ ou `Ctrl+,`): preencha servidor, ramal e senha e clique em Salvar. A senha vai para o chaveiro do sistema (GNOME Keyring); sem chaveiro, ela fica no `config.toml` com permissão 600. `ALOLINUX_KEYRING=off` desliga o chaveiro.
 
+### Gravação de chamadas
+
+O botão **REC** da tela da chamada grava a conversa (os dois lados) em WAV, na pasta `Super AloLinux` dentro de Músicas (Menu → "Abrir pasta de gravações"). A gravação pausa enquanto a chamada está em espera e termina quando ela acaba. O programa não avisa o outro lado: informe-o antes de gravar.
+
 ## Uso (linha de comando)
 
 ```bash

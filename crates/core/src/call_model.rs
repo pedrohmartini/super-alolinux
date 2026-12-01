@@ -4,7 +4,8 @@
 use crate::backend::BackendEvent;
 use crate::quality::QualityMonitor;
 use pjsua::{BuddyState, CallId, CallState, Event, MediaStatus, MwiSummary, ReconnectCause};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,6 +100,8 @@ pub enum Notice {
     NewVoicemail {
         new: u32,
     },
+    /// Uma gravação terminou e foi salva.
+    RecordingSaved(PathBuf),
     Error(String),
 }
 
@@ -116,6 +119,8 @@ pub struct CallModel {
     quality: HashMap<CallId, QualityMonitor>,
     /// Qualidade da última chamada encerrada (para o resumo depois de desligar).
     last_ended_quality: Option<(CallId, QualityMonitor)>,
+    /// Chamadas sendo gravadas.
+    recording: HashSet<CallId>,
 }
 
 /// Limite de chamadas simultâneas na interface (o PJSIP está configurado para 8).
@@ -177,6 +182,7 @@ impl CallModel {
             buddies: Vec::new(),
             quality: HashMap::new(),
             last_ended_quality: None,
+            recording: HashSet::new(),
         }
     }
 
@@ -198,6 +204,10 @@ impl CallModel {
         self.registration == Registration::Registered
             && self.calls.len() < MAX_CALLS
             && self.current().is_some_and(CallInfo::is_connected)
+    }
+
+    pub fn is_recording(&self, id: CallId) -> bool {
+        self.recording.contains(&id)
     }
 
     /// Qualidade do áudio de uma chamada viva (`None` até a primeira leitura).
@@ -273,6 +283,15 @@ impl CallModel {
                 self.registration = Registration::StartFailed(msg.clone());
             }
             BackendEvent::Error(msg) => notices.push(Notice::Error(msg.clone())),
+            BackendEvent::RecordingStarted(id) => {
+                if self.call(*id).is_some() {
+                    self.recording.insert(*id);
+                }
+            }
+            BackendEvent::RecordingStopped { call_id, path } => {
+                self.recording.remove(call_id);
+                notices.push(Notice::RecordingSaved(path.clone()));
+            }
             BackendEvent::CallPlaced { call_id, target } => match self.call_mut(*call_id) {
                 // O evento Calling do PJSIP pode chegar antes: só completa o nome.
                 Some(c) => {
@@ -371,6 +390,7 @@ impl CallModel {
                 if *state == CallState::Disconnected {
                     if let Some(i) = self.calls.iter().position(|c| c.id == *call_id) {
                         let c = self.calls.remove(i);
+                        self.recording.remove(&c.id);
                         if let Some(q) = self.quality.remove(&c.id) {
                             self.last_ended_quality = Some((c.id, q));
                         }
@@ -1040,6 +1060,33 @@ mod tests {
         assert!(m
             .apply(&state(99, CallState::Disconnected, 200, "OK"), t0)
             .is_empty());
+    }
+
+    #[test]
+    fn recording_state_follows_backend_events() {
+        let t0 = Instant::now();
+        let mut m = CallModel::new();
+        m.apply(&incoming(1, "<sip:1002@pbx>"), t0);
+        m.apply(&state(1, CallState::Confirmed, 200, "OK"), t0);
+        m.apply(&BackendEvent::RecordingStarted(1), t0);
+        assert!(m.is_recording(1));
+        let path = PathBuf::from("/tmp/a.wav");
+        let n = m.apply(
+            &BackendEvent::RecordingStopped {
+                call_id: 1,
+                path: path.clone(),
+            },
+            t0,
+        );
+        assert!(!m.is_recording(1));
+        assert_eq!(n, vec![Notice::RecordingSaved(path)]);
+
+        // chamada encerrada: o id (reaproveitado pelo pjsua) não nasce "gravando"
+        m.apply(&BackendEvent::RecordingStarted(1), t0);
+        m.apply(&state(1, CallState::Disconnected, 200, "OK"), t0);
+        assert!(!m.is_recording(1));
+        m.apply(&BackendEvent::RecordingStarted(1), t0);
+        assert!(!m.is_recording(1), "chamada inexistente");
     }
 
     #[test]

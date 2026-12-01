@@ -18,7 +18,10 @@ use error::check;
 use pjstr::{from_pj, to_pj};
 use pjsua_sys as sys;
 use std::cell::UnsafeCell;
+use std::collections::HashMap;
 use std::ffi::{c_char, c_long, CString};
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -337,6 +340,8 @@ pub struct Endpoint {
     /// manda SUBSCRIBE/INVITE por UDP quando a URI não diz o transporte (e derruba o processo
     /// numa asserção interna se o UDP não existe).
     transport_id: sys::pjsua_transport_id,
+    /// Gravadores WAV abertos, um por chamada sendo gravada.
+    recorders: Mutex<HashMap<CallId, sys::pjsua_recorder_id>>,
 }
 
 impl Endpoint {
@@ -365,6 +370,7 @@ impl Endpoint {
                             .ok()
                     }),
                     transport_id,
+                    recorders: Mutex::new(HashMap::new()),
                 },
                 rx,
             )),
@@ -586,6 +592,62 @@ impl Endpoint {
         )
     }
 
+    /// Grava a conversa em `path` (WAV mono, os dois lados misturados). O arquivo é criado ou
+    /// sobrescrito, e só fica completo (cabeçalho) depois de [`Endpoint::stop_recording`].
+    pub fn start_recording(&self, call_id: CallId, path: &Path) -> Result<()> {
+        register_current_thread();
+        let err = |m: &str| Error::msg("gravar", m);
+        if call_info_safe(call_id).is_none() {
+            return Err(err("a chamada não existe mais"));
+        }
+        let mut recorders = self.recorders.lock().unwrap();
+        if recorders.contains_key(&call_id) {
+            return Err(err("a chamada já está sendo gravada"));
+        }
+        let name =
+            CString::new(path.as_os_str().as_bytes()).map_err(|_| err("caminho contém NUL"))?;
+        let bytes = name.as_bytes();
+        let filename = sys::pj_str_t {
+            ptr: name.as_ptr() as *mut c_char,
+            slen: bytes.len() as _,
+        };
+        let mut id: sys::pjsua_recorder_id = -1;
+        // SAFETY: `name` vive durante a chamada; o pjsua copia o nome ao abrir o arquivo.
+        check(
+            unsafe { sys::pjsua_recorder_create(&filename, 0, ptr::null_mut(), 0, 0, &mut id) },
+            "gravar",
+        )?;
+        recorders.insert(call_id, id);
+        // SAFETY: `id` acabou de ser criado e o cadeado impede que seja destruído agora.
+        unsafe { connect_recorder(call_id, id) };
+        Ok(())
+    }
+
+    /// Reavalia as ligações do gravador com o estado atual da mídia. Chamar a cada
+    /// `Event::MediaState`: a espera desliga o microfone e a chamada da gravação (senão uma
+    /// conversa paralela entraria no arquivo), e a retomada pode trocar a porta da chamada.
+    pub fn sync_recording(&self, call_id: CallId) {
+        register_current_thread();
+        if let Some(&id) = self.recorders.lock().unwrap().get(&call_id) {
+            // SAFETY: o cadeado impede que o gravador seja destruído agora.
+            unsafe { connect_recorder(call_id, id) };
+        }
+    }
+
+    /// Termina a gravação. O arquivo é fechado pelo conference bridge no ciclo seguinte (alguns
+    /// milissegundos). `false` se a chamada não estava sendo gravada.
+    pub fn stop_recording(&self, call_id: CallId) -> bool {
+        register_current_thread();
+        match self.recorders.lock().unwrap().remove(&call_id) {
+            Some(id) => {
+                // SAFETY: o id saiu do mapa, então é destruído uma única vez.
+                unsafe { sys::pjsua_recorder_destroy(id) };
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Envia dígitos DTMF (`0-9 * # A-D`) por RFC 4733.
     pub fn send_dtmf(&self, call_id: CallId, digits: &str) -> Result<()> {
         register_current_thread();
@@ -763,6 +825,10 @@ impl Drop for Endpoint {
         if let Some(r) = self.ring.lock().unwrap().take() {
             // SAFETY: o pjsua ainda existe; o toque precisa sair antes de `pjsua_destroy`.
             unsafe { r.stop() };
+        }
+        for (_, id) in self.recorders.lock().unwrap().drain() {
+            // SAFETY: o pjsua ainda existe; destruir fecha o arquivo WAV corretamente.
+            unsafe { sys::pjsua_recorder_destroy(id) };
         }
         // SAFETY: único dono do estado global; nenhuma outra chamada acontece depois.
         unsafe {
@@ -1231,6 +1297,35 @@ unsafe extern "C" fn on_reg_state2(acc_id: sys::pjsua_acc_id, info: *mut sys::pj
 unsafe fn call_info(call_id: sys::pjsua_call_id) -> Option<sys::pjsua_call_info> {
     let mut ci: sys::pjsua_call_info = std::mem::zeroed();
     (sys::pjsua_call_get_info(call_id, &mut ci) == 0).then_some(ci)
+}
+
+fn call_info_safe(call_id: CallId) -> Option<sys::pjsua_call_info> {
+    // SAFETY: o pjsua valida o id da chamada.
+    unsafe { call_info(call_id) }
+}
+
+/// Liga o microfone (slot 0) e a chamada ao gravador enquanto há conversa; senão desliga os dois.
+unsafe fn connect_recorder(call_id: CallId, recorder: sys::pjsua_recorder_id) {
+    let sink = sys::pjsua_recorder_get_conf_port(recorder);
+    if sink < 0 {
+        return;
+    }
+    let talking = call_info(call_id).filter(|ci| {
+        ci.conf_slot >= 0
+            && matches!(
+                MediaStatus::from_raw(ci.media_status),
+                MediaStatus::Active | MediaStatus::RemoteHold
+            )
+    });
+    match talking {
+        Some(ci) => {
+            sys::pjsua_conf_connect(0, sink);
+            sys::pjsua_conf_connect(ci.conf_slot, sink);
+        }
+        None => {
+            sys::pjsua_conf_disconnect(0, sink);
+        }
+    }
 }
 
 unsafe extern "C" fn on_incoming_call(

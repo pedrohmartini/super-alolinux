@@ -6,6 +6,7 @@ use pjsua::{
     AccountConfig, AudioDevice, CallId, CallStats, Endpoint, EndpointConfig, Event, ReconnectCause,
 };
 use std::fmt;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -17,6 +18,8 @@ pub enum SessionError {
     Sip(pjsua::Error),
     /// Não foi possível criar uma thread de apoio (eventos ou reconexão).
     Thread(String),
+    /// Não foi possível criar o arquivo (ou a pasta) da gravação.
+    Recording(String),
 }
 
 impl fmt::Display for SessionError {
@@ -25,6 +28,7 @@ impl fmt::Display for SessionError {
             SessionError::Config(e) => e.fmt(f),
             SessionError::Sip(e) => e.fmt(f),
             SessionError::Thread(e) => write!(f, "não foi possível criar uma thread: {e}"),
+            SessionError::Recording(e) => write!(f, "não foi possível criar o arquivo: {e}"),
         }
     }
 }
@@ -347,6 +351,33 @@ impl Session {
 
     pub fn unwatch(&self, buddy_id: pjsua::BuddyId) -> Result<(), SessionError> {
         Ok(self.endpoint.unwatch(buddy_id)?)
+    }
+
+    /// Grava a conversa em um arquivo novo `<dir>/<name>.wav` (permissão 0600; nunca
+    /// sobrescreve). Devolve o caminho usado. Mexe em disco: não chamar da thread da interface.
+    pub fn start_recording(
+        &self,
+        call_id: CallId,
+        dir: &Path,
+        name: &str,
+    ) -> Result<PathBuf, SessionError> {
+        let path = crate::recording::create_file(dir, name)
+            .map_err(|e| SessionError::Recording(format!("{}: {e}", dir.display())))?;
+        if let Err(e) = self.endpoint.start_recording(call_id, &path) {
+            let _ = std::fs::remove_file(&path);
+            return Err(e.into());
+        }
+        Ok(path)
+    }
+
+    /// Ver [`pjsua::Endpoint::sync_recording`].
+    pub fn sync_recording(&self, call_id: CallId) {
+        self.endpoint.sync_recording(call_id)
+    }
+
+    /// Fecha o arquivo da gravação. `false` se a chamada não estava sendo gravada.
+    pub fn stop_recording(&self, call_id: CallId) -> bool {
+        self.endpoint.stop_recording(call_id)
     }
 
     pub fn send_dtmf(&self, call_id: CallId, digits: &str) -> Result<(), SessionError> {

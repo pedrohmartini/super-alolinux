@@ -39,6 +39,81 @@ fn pump(
     }
 }
 
+/// Lê a gravação depois que o PJSIP termina de fechá-la (alguns ms depois do pedido) e
+/// confere o cabeçalho WAV.
+fn finished_wav(path: &std::path::Path) -> Vec<u8> {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let wav = std::fs::read(path).unwrap();
+        if wav.len() > 44 {
+            let riff = u32::from_le_bytes(wav[4..8].try_into().unwrap()) as usize;
+            if riff + 8 == wav.len() {
+                assert_eq!(&wav[..4], b"RIFF");
+                assert_eq!(&wav[8..12], b"WAVE");
+                return wav;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "WAV incompleto: {} bytes",
+            wav.len()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+#[ignore = "requer o Asterisk de teste (docker compose up)"]
+fn quitting_while_recording_keeps_a_complete_file_with_the_remote_audio() {
+    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let cfg = Config::parse(
+        "codecs = [\"PCMU\"]\n[account]\nserver = \"127.0.0.1\"\nusername = \"1001\"\npassword = \"teste1001\"\n",
+    )
+    .unwrap();
+    let (tx, rx) = channel();
+    let backend = Backend::spawn(
+        cfg,
+        SessionOptions {
+            null_audio: true,
+            ..Default::default()
+        },
+        move |ev| {
+            let _ = tx.send(ev);
+        },
+    );
+    let mut model = CallModel::new();
+    let mut notices = Vec::new();
+    pump(&rx, &mut model, &mut notices, 20, "registro", |m, _| {
+        m.registration == Registration::Registered
+    });
+    // 601 toca uma gravação: há áudio de verdade vindo do outro lado
+    backend.send(Command::Call("601".into()));
+    pump(&rx, &mut model, &mut notices, 20, "atendida", |m, _| {
+        m.current().is_some_and(|c| c.is_connected())
+    });
+    let id = model.current().unwrap().id;
+    let dir = std::env::temp_dir().join(format!("alolinux-rec-quit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    backend.send(Command::StartRecording {
+        call_id: id,
+        dir: dir.clone(),
+        name: "saida".into(),
+    });
+    pump(&rx, &mut model, &mut notices, 10, "gravando", |m, _| {
+        m.is_recording(id)
+    });
+    std::thread::sleep(Duration::from_secs(4));
+    drop(backend); // sair no meio da chamada
+    let wav = finished_wav(&dir.join("saida.wav"));
+    assert!(wav.len() > 3 * 32_000, "{} bytes", wav.len());
+    let loud = wav[44..]
+        .chunks_exact(2)
+        .filter(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs() > 500)
+        .count();
+    assert!(loud > 4000, "só {loud} amostras com som");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 #[ignore = "requer o Asterisk de teste (docker compose up)"]
 fn dial_echo_and_hangup_through_backend() {
@@ -90,6 +165,33 @@ password = "teste1001"
     backend.send(Command::Dtmf(call.id, "12".into()));
     std::thread::sleep(Duration::from_millis(1500));
 
+    // Gravação: começa durante a chamada de eco e continua até desligar.
+    let dir = std::env::temp_dir().join(format!("alolinux-rec-e2e-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    backend.send(Command::StartRecording {
+        call_id: call.id,
+        dir: dir.clone(),
+        name: "teste".into(),
+    });
+    pump(
+        &rx,
+        &mut model,
+        &mut notices,
+        10,
+        "gravação iniciada",
+        |m, _| m.is_recording(call.id),
+    );
+    // espera e retomada no meio da gravação não geram erro
+    backend.send(Command::Hold(call.id));
+    pump(&rx, &mut model, &mut notices, 10, "em espera", |m, _| {
+        m.call(call.id).is_some_and(|c| c.on_hold)
+    });
+    backend.send(Command::Resume(call.id));
+    pump(&rx, &mut model, &mut notices, 10, "retomada", |m, _| {
+        m.call(call.id).is_some_and(|c| !c.on_hold)
+    });
+    std::thread::sleep(Duration::from_secs(2));
+
     // A qualidade do áudio é medida sozinha, a cada 2 s, enquanto a chamada dura.
     pump(
         &rx,
@@ -120,6 +222,20 @@ password = "teste1001"
     );
     assert!(model.can_dial());
     assert!(!model.muted);
+    // desligar fecha o arquivo: WAV completo, com o tamanho certo no cabeçalho
+    let saved = dir.join("teste.wav");
+    pump(
+        &rx,
+        &mut model,
+        &mut notices,
+        10,
+        "gravação salva",
+        |_, n| n.contains(&Notice::RecordingSaved(saved.clone())),
+    );
+    let wav = finished_wav(&saved);
+    // mais de 2 s de áudio a 16 kHz, 16 bits, mono
+    assert!(wav.len() > 2 * 32_000, "{} bytes", wav.len());
+    let _ = std::fs::remove_dir_all(&dir);
     // o resumo da chamada fica disponível depois de desligar
     let summary = model
         .last_ended_quality(call.id)

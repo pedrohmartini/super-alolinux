@@ -4,6 +4,12 @@ Versionamento [SemVer](https://semver.org/lang/pt-BR/) com `0.`: **MINOR** para 
 nova, **PATCH** para correção e ajuste de texto/layout. A versão fica no `Cargo.toml`; cada
 release ganha a tag `vX.Y.Z` (veja `empacotamento/bump-versao.sh`).
 
+## [0.3.0] — 2026-12-01
+
+- Gravação de chamadas: botão **REC** na tela da chamada. O arquivo WAV (você e o outro lado
+  misturados) vai para a pasta `Super AloLinux` dentro de Músicas; Menu → "Abrir pasta de
+  gravações". A gravação termina com a chamada e pausa enquanto ela está em espera.
+
 ## [0.2.0] — 2026-12-01
 
 - Plugins (Menu → Plugins): adicionar, remover, ligar e desligar programas que recebem os

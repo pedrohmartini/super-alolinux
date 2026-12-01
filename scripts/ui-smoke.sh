@@ -18,6 +18,7 @@ until docker exec alolinux-asterisk asterisk -rx "core waitfullybooted" >/dev/nu
 sleep 2
 DISP=:97
 export ALOLINUX_DATA_DIR=$TMP/data   # o histórico de teste não toca no seu
+export ALOLINUX_RECORDINGS_DIR=$TMP/recordings
 export DISPLAY=$DISP
 fail=0
 
@@ -68,8 +69,11 @@ wait_for "$TMP/callee.log" "registrado" 15 || { echo "  1002 não registrou"; fa
 click 200 222; xdotool type --delay 60 1002; xdotool key Return
 check "1002 atendeu (CONFIRMED)" wait_for "$TMP/callee.log" "estado: CONFIRMED" 15
 sleep 1; shot 02-in-call
-click 122 459; click 122 459                      # mudo liga e desliga (não deve dar erro)
-click 278 459; sleep 0.5; shot 03-keypad          # abre o teclado
+click 83 415; click 83 415                        # mudo liga e desliga (não deve dar erro)
+click 317 415; sleep 2; shot 02b-recording        # REC: começa a gravar
+click 317 415; sleep 1                            # REC: para
+check "gravação salva (WAV com áudio)" bash -c "test \$(stat -c %s '$TMP'/recordings/*_1002.wav) -gt 30000"
+click 239 415; sleep 0.5; shot 03-keypad          # abre o teclado
 click 199 539; click 126 613; click 274 687       # 5 7 #
 sleep 1
 digits=$(grep -o 'DTMF recebido: .' "$TMP/callee.log" | sed 's/DTMF recebido: //' | tr -d '\n')
@@ -123,7 +127,7 @@ check "1003 conectou" wait_for "$TMP/f2.log" "estado: CONFIRMED" 10
 sleep 2; shot 11-second-active
 click 312 575                                     # retomar a 1002 (troca)
 sleep 2; shot 12-swapped
-click 200 459                                     # espera a 1002 de novo
+click 161 459                                     # espera a 1002 de novo
 sleep 2; shot 13-all-held
 click 372 28                                      # fecha a janela: encerra todas
 check "1002 viu o desligamento" wait_for "$TMP/f1.log" "DISCONNECTED" 10

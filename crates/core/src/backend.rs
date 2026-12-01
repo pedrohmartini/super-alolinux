@@ -4,7 +4,8 @@
 use crate::config::Config;
 use crate::session::{Session, SessionOptions};
 use pjsua::{AudioDevice, CallId, CallState, Event, Ringtone};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -25,6 +26,14 @@ pub enum Command {
     TransferAttended(CallId, CallId),
     Dtmf(CallId, String),
     SetMuted(bool),
+    /// Começa a gravar uma chamada atendida em `<dir>/<name>.wav`.
+    StartRecording {
+        call_id: CallId,
+        dir: PathBuf,
+        name: String,
+    },
+    /// Termina a gravação (o fim da chamada também termina).
+    StopRecording(CallId),
     /// Passa a monitorar o estado (BLF) destes ramais, no lugar dos que já eram monitorados.
     Watch(Vec<String>),
     /// Teste do microfone: `Some(dispositivo)` começa (`Some(None)` = padrão do sistema),
@@ -61,6 +70,13 @@ pub enum BackendEvent {
     CallLevels {
         mic: f32,
         speaker: f32,
+    },
+    /// A gravação da chamada começou.
+    RecordingStarted(CallId),
+    /// A gravação terminou (o PJSIP fecha o arquivo alguns milissegundos depois).
+    RecordingStopped {
+        call_id: CallId,
+        path: PathBuf,
     },
     /// Falha de um comando (mensagem pronta para o usuário).
     Error(String),
@@ -181,6 +197,8 @@ impl Backend {
                 let mut talking: HashSet<CallId> = HashSet::new();
                 let interval = Duration::from_secs(crate::quality::SAMPLE_INTERVAL_SECS);
                 let mut next_sample = Instant::now() + interval;
+                // Gravações em andamento (chamada → arquivo).
+                let mut recording: HashMap<CallId, PathBuf> = HashMap::new();
                 loop {
                     let polling = mic_testing || !talking.is_empty();
                     let wake = if polling {
@@ -215,6 +233,18 @@ impl Backend {
                     match msg {
                         Msg::Shutdown => break,
                         Msg::Ev(ev) => {
+                            match &ev {
+                                // Espera/retomada: religa (ou desliga) o gravador.
+                                Event::MediaState { call_id, .. } => {
+                                    session.sync_recording(*call_id)
+                                }
+                                Event::CallState {
+                                    call_id,
+                                    state: CallState::Disconnected,
+                                    ..
+                                } => stop_recording(&session, &mut recording, *call_id, &on_event),
+                                _ => {}
+                            }
                             if let Event::CallState { call_id, state, .. } = &ev {
                                 match state {
                                     CallState::Confirmed => {
@@ -244,6 +274,20 @@ impl Backend {
                         Msg::Cmd(Command::Watch(numbers)) => {
                             sync_watch(&session, &mut watched, numbers, &on_event)
                         }
+                        Msg::Cmd(Command::StartRecording { call_id, dir, name }) => {
+                            match session.start_recording(call_id, &dir, &name) {
+                                Ok(path) => {
+                                    recording.insert(call_id, path);
+                                    on_event(BackendEvent::RecordingStarted(call_id));
+                                }
+                                Err(e) => on_event(BackendEvent::Error(format!(
+                                    "Não foi possível gravar: {e}"
+                                ))),
+                            }
+                        }
+                        Msg::Cmd(Command::StopRecording(id)) => {
+                            stop_recording(&session, &mut recording, id, &on_event)
+                        }
                         Msg::Cmd(Command::MicTest(req)) => {
                             mic_testing = req.is_some();
                             if let Err(e) = session.mic_test(req.as_ref().map(|d| d.as_deref())) {
@@ -270,6 +314,10 @@ impl Backend {
                             on_event(BackendEvent::Error(format!("Toque de chamada: {e}")));
                         }
                     }
+                }
+                // Saindo no meio de uma chamada: fecha os arquivos antes de encerrar o pjsua.
+                for id in recording.keys().copied().collect::<Vec<_>>() {
+                    stop_recording(&session, &mut recording, id, &on_event);
                 }
                 // `session` é destruída aqui (cancela o registro e encerra o pjsua).
             })
@@ -346,7 +394,10 @@ fn run_command(session: &Session, cmd: Command, on_event: &impl Fn(BackendEvent)
                 err("Não foi possível enviar o tom", e);
             }
         }
-        Command::Watch(_) | Command::MicTest(_) => {}
+        Command::Watch(_)
+        | Command::MicTest(_)
+        | Command::StartRecording { .. }
+        | Command::StopRecording(_) => {} // tratados no laço principal
         Command::SetSpeakerVolume(v) => {
             if let Err(e) = session.set_speaker_volume(v) {
                 err("Não foi possível ajustar o volume", e);
@@ -356,12 +407,24 @@ fn run_command(session: &Session, cmd: Command, on_event: &impl Fn(BackendEvent)
             if let Err(e) = session.set_mic_gain(g) {
                 err("Não foi possível ajustar o ganho", e);
             }
-        } // tratados no laço principal
+        }
         Command::SetMuted(m) => {
             if let Err(e) = session.set_muted(m) {
                 err("Não foi possível alterar o microfone", e);
             }
         }
+    }
+}
+
+fn stop_recording(
+    session: &Session,
+    recording: &mut HashMap<CallId, PathBuf>,
+    call_id: CallId,
+    on_event: &impl Fn(BackendEvent),
+) {
+    if let Some(path) = recording.remove(&call_id) {
+        session.stop_recording(call_id);
+        on_event(BackendEvent::RecordingStopped { call_id, path });
     }
 }
 
