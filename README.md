@@ -23,6 +23,10 @@ export ALOLINUX_PASSWORD='senha-do-ramal'
 ```
 Digite o número (ou use o teclado) e `Enter`. Na primeira execução a tela de **Configurações** abre sozinha (depois: menu ☰ ou `Ctrl+,`): preencha servidor, ramal e senha e clique em Salvar. A senha vai para o chaveiro do sistema (GNOME Keyring); sem chaveiro, ela fica no `config.toml` com permissão 600. `ALOLINUX_KEYRING=off` desliga o chaveiro.
 
+### Registro de eventos
+
+Menu → "Registro de eventos" mostra o que aconteceu no registro do ramal e em cada chamada, com o código SIP e o motivo devolvidos pelo servidor. Útil quando uma ligação não completa: anote o horário e compare com o log do FreePBX (`/var/log/asterisk/full`). O arquivo fica em `~/.local/share/super-alolinux/eventos.log` (até cerca de 1 MB, mais o anterior em `eventos.log.1`). Ele contém números chamados, mas não senhas nem os tons do teclado.
+
 ### Gravação de chamadas
 
 O botão **REC** da tela da chamada grava a conversa (os dois lados) em WAV, na pasta `Super AloLinux` dentro de Músicas (Menu → "Abrir pasta de gravações"). A gravação pausa enquanto a chamada está em espera e termina quando ela acaba. O programa não avisa o outro lado: informe-o antes de gravar.

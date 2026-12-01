@@ -113,6 +113,11 @@ check "histórico criado (0600)" test "$(stat -c %a "$H" 2>/dev/null)" = "600"
 check "chamada feita e conversada (1002)" bash -c "grep -q 'outcome = \"answered\"' '$H' && grep -q 'direction = \"outgoing\"' '$H'"
 check "chamada recusada registrada" grep -q 'outcome = "rejected"' "$H"
 
+L="$TMP/data/eventos.log"
+check "registro de eventos criado (0600)" test "$(stat -c %a "$L" 2>/dev/null)" = "600"
+check "registro anotou o registro SIP e a conversa" bash -c "grep -q 'Ramal registrado: 200' '$L' && grep -q 'Conversa iniciada' '$L'"
+check "registro sem a senha nem os tons" bash -c "! grep -qE 'teste1001|57#' '$L'"
+
 echo "== E) chamada em espera: atender a segunda coloca a primeira em espera; retomar troca"
 GDK_BACKEND=x11 GSK_RENDERER=cairo LIBGL_ALWAYS_SOFTWARE=1 ALOLINUX_PASSWORD=teste1001 \
   dbus-run-session -- "$GUI" --config "$TMP/1001.toml" --null-audio > "$TMP/gui3.log" 2>&1 &

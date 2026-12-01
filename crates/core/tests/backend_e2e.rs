@@ -4,7 +4,8 @@
 //!   cargo test -p alolinux-core --test backend_e2e -- --ignored
 
 use alolinux_core::{
-    Backend, BackendEvent, CallModel, Command, Config, Notice, Registration, SessionOptions,
+    Backend, BackendEvent, CallModel, Command, Config, EventLogConfig, Notice, Registration,
+    SessionOptions,
 };
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Mutex;
@@ -392,4 +393,69 @@ password = "teste1001"
     assert!(lines[3].contains("\"number\":\"600\""));
     assert!(lines[3].contains("\"outcome\":\"answered\""));
     let _ = std::fs::remove_dir_all(&data);
+}
+
+#[test]
+#[ignore = "requer o Asterisk de teste (docker compose up)"]
+fn event_log_records_the_server_answer_of_a_failed_and_an_answered_call() {
+    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let cfg = Config::parse(
+        "codecs = [\"PCMU\"]\n[account]\nserver = \"127.0.0.1\"\nusername = \"1001\"\npassword = \"teste1001\"\n",
+    )
+    .unwrap();
+    let path = std::env::temp_dir().join(format!("alolinux-eventlog-{}.log", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let (tx, rx) = channel();
+    let backend = Backend::spawn(
+        cfg,
+        SessionOptions {
+            null_audio: true,
+            event_log: Some(EventLogConfig {
+                path: path.clone(),
+                clock: || "agora".to_string(),
+            }),
+            ..Default::default()
+        },
+        move |ev| {
+            let _ = tx.send(ev);
+        },
+    );
+    let mut model = CallModel::new();
+    let mut notices = Vec::new();
+    let ended = |n: &[Notice]| {
+        n.iter()
+            .filter(|n| matches!(n, Notice::CallEnded { .. }))
+            .count()
+    };
+    pump(&rx, &mut model, &mut notices, 20, "registro", |m, _| {
+        m.registration == Registration::Registered
+    });
+    backend.send(Command::Call("987654".into())); // não existe no plano de discagem
+    pump(&rx, &mut model, &mut notices, 20, "falha", |_, n| {
+        ended(n) == 1
+    });
+    backend.send(Command::Call("600".into()));
+    pump(&rx, &mut model, &mut notices, 20, "atendida", |m, _| {
+        m.current().is_some_and(|c| c.is_connected())
+    });
+    backend.send(Command::Hangup(model.current().unwrap().id));
+    pump(&rx, &mut model, &mut notices, 20, "fim", |_, n| {
+        ended(n) == 2
+    });
+    drop(backend);
+    let text = std::fs::read_to_string(&path).unwrap();
+    println!("{text}");
+    for expected in [
+        "Ramal registrado: 200",
+        "Você ligou para 987654",
+        "(404 Not Found): número não encontrado",
+        "Conversa iniciada",
+        "Comando: desligar",
+        "Encerrada após",
+        "Sessão SIP encerrada",
+    ] {
+        assert!(text.contains(expected), "faltou {expected:?}:\n{text}");
+    }
+    assert!(!text.contains("teste1001"), "a senha vazou:\n{text}");
+    std::fs::remove_file(&path).unwrap();
 }

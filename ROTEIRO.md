@@ -202,6 +202,15 @@ Como no super-rdp, mas para voz: o ícone de sinal na barra de título aparece d
 - **Não testado:** a janela de detalhes **não foi vista na tela** (o smoke não a abre; confira o gráfico e as cores); a nota com perda ou latência **reais** (só valores sintéticos); o aviso do Wi-Fi num notebook.
 - **Intermitência no smoke:** em uma execução, "a interface encerrou" falhou (fechar a janela durante a chamada demorou 22 s); numa segunda, o Asterisk de teste parou sozinho (desligamento limpo) e derrubou duas checagens. Não repetiu com o Asterisk recém-iniciado (1,1 s). Causa não achada; se voltar, desconfie primeiro do estado do Asterisk.
 
+## Registro de eventos (feito)
+
+Diagnóstico de chamadas que não completam. `core::eventlog` descreve comandos e eventos em texto (puro, testado); o `Backend` grava em `eventos.log` (0600, gira em 1 MB); a janela (Menu → "Registro de eventos"; própria, redimensionável e com maximizar) lê o arquivo em outra thread.
+
+- Motivação: em 2026-12-01 várias ligações externas não completaram e o PBX tocou uma mensagem em inglês (o mesmo no Linphone); o histórico não guarda o motivo.
+- **Limitações:** só o código e o texto SIP finais; o cabeçalho `Reason` (causa Q.850 do tronco) não é lido; a CLI não grava o arquivo.
+- **Testado:** testes unitários; Asterisk do Docker (`backend_e2e`: número inexistente e chamada de eco); a janela vista num X virtual em container Ubuntu 26.04.
+- **Não testado:** áudio antes do atendimento (183) contra um servidor real (só unitário); botões Atualizar e Copiar; as checagens novas do `ui-smoke.sh` (faltam `Xvfb` e `xdotool` na máquina); FreePBX real.
+
 ## Riscos conhecidos
 
 | Risco | Mitigação |

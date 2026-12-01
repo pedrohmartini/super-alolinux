@@ -4,6 +4,7 @@ pub mod backend;
 pub mod call_model;
 pub mod config;
 pub mod contacts;
+pub mod eventlog;
 pub mod plugins;
 pub mod quality;
 pub mod reconnect;
@@ -20,6 +21,7 @@ pub use call_model::{
     registration_text, transfer_completed, CallInfo, CallModel, Direction, Notice, Registration,
 };
 pub use config::{Config, ConfigError, EchoCanceller};
+pub use eventlog::EventLogConfig;
 pub use pjsua::{AudioDevice, BuddyState, CallId, CallStats, Event, MwiSummary, ReconnectCause};
 pub use quality::{fmt_decimal, fmt_ms, Cause, QualityMonitor, Rating, Summary};
 pub use session::{enumerate_audio_devices, Session, SessionError, SessionOptions};

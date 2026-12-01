@@ -56,6 +56,8 @@ pub struct SessionOptions {
     /// Sobrescrevem o `config.toml` (úteis para comparar configurações).
     pub echo_canceller: Option<EchoCanceller>,
     pub noise_suppression: Option<bool>,
+    /// Registro de eventos em arquivo, gravado pelo `Backend` (`None` = não grava).
+    pub event_log: Option<crate::eventlog::EventLogConfig>,
 }
 
 /// Converte a seção `[audio]` (com sobrescritas) na configuração de eco do PJSIP.

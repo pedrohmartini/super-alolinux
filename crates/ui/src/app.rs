@@ -1,6 +1,7 @@
 //! Janela principal: estado (CallModel) → widgets. Toda a lógica de estado fica no `core`.
 
 mod contacts;
+mod eventlog;
 mod plugins;
 mod quality;
 
@@ -41,6 +42,19 @@ fn recordings_dir() -> PathBuf {
     glib::user_special_dir(glib::UserDirectory::Music)
         .unwrap_or_else(glib::home_dir)
         .join("Super AloLinux")
+}
+
+/// Arquivo do registro de eventos, na pasta de dados do programa.
+pub fn event_log_path() -> Option<PathBuf> {
+    store::data_dir().map(|d| d.join("eventos.log"))
+}
+
+/// Data e hora locais de cada linha do registro.
+pub fn log_timestamp() -> String {
+    glib::DateTime::now_local()
+        .and_then(|d| d.format("%d/%m/%Y %H:%M:%S"))
+        .map(|s| s.to_string())
+        .unwrap_or_default()
 }
 
 struct Widgets {
@@ -1576,6 +1590,7 @@ impl App {
             ("toggle-connection", App::toggle_connection),
             ("plugins", |a: &Rc<App>| a.open_plugins()),
             ("open-recordings", App::open_recordings),
+            ("event-log", App::open_event_log),
             ("about", |a: &Rc<App>| a.show_about()),
         ] {
             let action = gio::SimpleAction::new(name, None);
@@ -2115,6 +2130,7 @@ fn build_widgets(application: &adw::Application) -> Widgets {
         Some("Abrir pasta de gravações"),
         Some("app.open-recordings"),
     );
+    menu.append(Some("Registro de eventos"), Some("app.event-log"));
     menu.append(Some("Sobre"), Some("app.about"));
     menu.append(Some("Sair"), Some("app.quit"));
     let menu_button = gtk::MenuButton::builder()

@@ -2,8 +2,10 @@
 //! (discar pode resolver DNS; o pjsua pode demorar para responder).
 
 use crate::config::Config;
+use crate::eventlog::EventLog;
 use crate::session::{Session, SessionOptions};
 use pjsua::{AudioDevice, CallId, CallState, Event, Ringtone};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
@@ -168,6 +170,26 @@ impl Backend {
         let join = std::thread::Builder::new()
             .name("alolinux-backend".into())
             .spawn(move || {
+                let log = opts
+                    .event_log
+                    .clone()
+                    .map(|c| RefCell::new(EventLog::new(c)));
+                if let Some(log) = &log {
+                    log.borrow_mut().write(&format!(
+                        "Super AloLinux {}: conectando ao servidor {} (ramal {}, {:?})",
+                        env!("CARGO_PKG_VERSION"),
+                        config.account.server,
+                        config.account.username,
+                        config.account.transport,
+                    ));
+                }
+                // Tudo o que sai para a interface passa antes pelo registro.
+                let on_event = |ev: BackendEvent| {
+                    if let Some(log) = &log {
+                        log.borrow_mut().event(&ev);
+                    }
+                    on_event(ev)
+                };
                 let (session, events) = match Session::start(config, opts) {
                     Ok(v) => v,
                     Err(e) => {
@@ -230,6 +252,9 @@ impl Backend {
                         }
                     }
                     let Some(msg) = msg else { continue };
+                    if let (Msg::Cmd(cmd), Some(log)) = (&msg, &log) {
+                        log.borrow_mut().command(cmd);
+                    }
                     match msg {
                         Msg::Shutdown => break,
                         Msg::Ev(ev) => {
@@ -318,6 +343,9 @@ impl Backend {
                 // Saindo no meio de uma chamada: fecha os arquivos antes de encerrar o pjsua.
                 for id in recording.keys().copied().collect::<Vec<_>>() {
                     stop_recording(&session, &mut recording, id, &on_event);
+                }
+                if let Some(log) = &log {
+                    log.borrow_mut().write("Sessão SIP encerrada");
                 }
                 // `session` é destruída aqui (cancela o registro e encerra o pjsua).
             })

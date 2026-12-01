@@ -6,7 +6,7 @@ mod settings;
 
 use adw::prelude::*;
 use alolinux_core::config::{self, Config, ConfigError};
-use alolinux_core::SessionOptions;
+use alolinux_core::{EventLogConfig, SessionOptions};
 use clap::Parser;
 use gtk::gio;
 use std::cell::{Cell, RefCell};
@@ -53,6 +53,10 @@ fn main() -> gtk::glib::ExitCode {
     let opts = SessionOptions {
         log_level: 1 + args.verbose.min(4) as u32,
         null_audio: args.null_audio,
+        event_log: app::event_log_path().map(|path| EventLogConfig {
+            path,
+            clock: app::log_timestamp,
+        }),
         ..Default::default()
     };
 

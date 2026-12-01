@@ -191,6 +191,7 @@ fn run(cli: &Cli, args: &RunArgs) -> ExitCode {
         null_audio: args.null_audio,
         echo_canceller: args.echo_canceller.map(Into::into),
         noise_suppression: args.noise_suppression.map(|v| matches!(v, OnOff::On)),
+        event_log: None,
     };
     let (session, events) = match Session::start(cfg, opts) {
         Ok(v) => v,
