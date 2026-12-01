@@ -65,7 +65,8 @@ Dependências de sistema (Debian/Ubuntu): `build-essential pkg-config libclang-d
 ## Pacote .deb
 
 - Gerado **somente** por `./gerar-deb.sh`: compila em Ubuntu 24.04, instala e abre a janela em Ubuntu 24.04 e 26.04, Mint 22.3, Debian 13 e testing, e só então grava em `dist/` (os anteriores vão para `dist/antigos/`). Não criar outro caminho de empacotamento nem gerar o pacote no host (um pacote do host já falhou no Mint por exigir glibc mais nova).
-- `gerar-deb.sh` e `empacotamento/` (`Dockerfile`, `montar.sh`, `testar.sh`) são iguais aos do Super RDP (`../Super RDP`): ao mudar em um, copiar para o outro. O que é deste projeto fica em `empacotamento/projeto.conf`. Esses arquivos usam nomes em português por serem compartilhados.
+- `gerar-deb.sh` e `empacotamento/` (`Dockerfile`, `montar.sh`, `testar.sh`, `bump-versao.sh`) são iguais aos do Super RDP (`../Super RDP`): ao mudar em um, copiar para o outro. O que é deste projeto fica em `empacotamento/projeto.conf`. Esses arquivos usam nomes em português por serem compartilhados.
+- **Versionamento:** SemVer `0.MINOR.PATCH`. Ao concluir uma tarefa que muda o comportamento do programa (não vale para docs, testes ou refatoração sem efeito visível), **proponha** a nova versão (MINOR = funcionalidade nova; PATCH = correção ou ajuste de texto/layout), escreva a entrada em `CHANGELOG.md` (pt-BR, seção `## [X.Y.Z] — data`) e **peça confirmação** antes de rodar `empacotamento/bump-versao.sh X.Y.Z` (commita e cria a tag `vX.Y.Z`, sem push). Nunca suba versão ou crie tag sem o OK do usuário.
 - Quem usou `scripts/dev-desktop.sh install` deve rodar `scripts/dev-desktop.sh remove` antes de usar o pacote instalado (o atalho de desenvolvimento esconde o do pacote).
 
 ## Convenções

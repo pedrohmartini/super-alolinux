@@ -17,6 +17,15 @@ for binario in "${BINARIOS[@]}"; do
 done
 install -D -m 644 "$DESKTOP" "$pacote/usr/share/applications/$ID.desktop"
 install -D -m 644 "$ICONE" "$pacote/usr/share/icons/hicolor/scalable/apps/$ID.svg"
+# Opcionais: metainfo (lojas de aplicativos) e PNGs do ícone (a loja do GNOME só mostra o
+# ícone de pacote local a partir deles).
+if [ -n "${METAINFO:-}" ]; then
+  install -D -m 644 "$METAINFO" "$pacote/usr/share/metainfo/$ID.metainfo.xml"
+fi
+for png in "${ICONES_PNG[@]}"; do
+  tam=$(basename "$(dirname "$(dirname "$png")")")
+  install -D -m 644 "$png" "$pacote/usr/share/icons/hicolor/$tam/apps/$ID.png"
+done
 for doc in "${DOCS[@]}"; do
   install -D -m 644 "$doc" "$pacote/usr/share/doc/$NOME/$(basename "$doc")"
 done
@@ -38,7 +47,7 @@ echo "bibliotecas: $bibliotecas"
   echo "Depends: $bibliotecas${DEPENDE_EXTRA:+, $DEPENDE_EXTRA}"
   [ -z "${RECOMENDA:-}" ] || echo "Recommends: $RECOMENDA"
   [ -z "${SUGERE:-}" ] || echo "Suggests: $SUGERE"
-  echo "Section: net"
+  echo "Section: ${SECAO:-net}"
   echo "Priority: optional"
   [ -z "${PAGINA:-}" ] || echo "Homepage: $PAGINA"
   echo "Description: $RESUMO"
