@@ -1,12 +1,14 @@
 //! Janela principal: estado (CallModel) → widgets. Toda a lógica de estado fica no `core`.
 
 mod contacts;
+mod plugins;
 mod quality;
 
 use crate::background::{self, Background, TrayEvent};
 use crate::settings::{self, SavedSettings, SettingsHandle};
 use adw::prelude::*;
 use alolinux_core::contacts::{contacts_path, Contacts};
+use alolinux_core::plugins::{CallFeed, PluginDirs, PluginHost, PluginInfo, PluginUpdate};
 use alolinux_core::secrets::{
     apply_saved_settings as settings_store, secret_key, SecretStore, SystemKeyring,
 };
@@ -152,6 +154,11 @@ pub struct App {
     contacts_path: Option<PathBuf>,
     /// O cadastro existe mas não pôde ser lido: nada é gravado por cima dele.
     contacts_error: Option<String>,
+    /// Processos dos plugins (`None` sem pasta de dados).
+    plugins: Option<PluginHost>,
+    call_feed: RefCell<CallFeed>,
+    plugin_list: RefCell<Vec<PluginInfo>>,
+    plugins_dialog: RefCell<Option<plugins::PluginsDialog>>,
     /// Ícone de bandeja (segundo plano).
     bg: Background,
     /// Mantém o processo vivo com a janela escondida; só `quit` o solta.
@@ -186,6 +193,7 @@ impl App {
         for id in ids {
             self.send(Command::Hangup(id));
         }
+        self.finish_plugin_calls();
         self.app.quit();
     }
 
@@ -231,6 +239,12 @@ impl App {
         let history = history_path.as_deref().map(store::load).unwrap_or_default();
         let contacts_path = path.as_deref().and_then(contacts_path);
         let (contacts, contacts_error) = contacts::load(contacts_path.as_deref());
+        let (plugin_tx, plugin_rx) = async_channel::unbounded::<PluginUpdate>();
+        let plugins = PluginDirs::default_location().map(|dirs| {
+            PluginHost::spawn(dirs, move |u| {
+                let _ = plugin_tx.send_blocking(u);
+            })
+        });
 
         let app = Rc::new(App {
             app: application.clone(),
@@ -254,6 +268,10 @@ impl App {
             history_path,
             contacts_path,
             contacts_error,
+            plugins,
+            call_feed: RefCell::new(CallFeed::default()),
+            plugin_list: RefCell::new(Vec::new()),
+            plugins_dialog: RefCell::new(None),
             bg,
             _hold: application.hold(),
             bg_status: RefCell::new(String::new()),
@@ -276,6 +294,14 @@ impl App {
                     Some(_) => {} // evento de uma sessão antiga
                     None => break,
                 }
+            }
+        });
+        // Lista e erros dos plugins.
+        let weak = Rc::downgrade(&app);
+        glib::spawn_future_local(async move {
+            while let Ok(update) = plugin_rx.recv().await {
+                let Some(app) = weak.upgrade() else { break };
+                app.on_plugin_update(update);
             }
         });
         // Pedidos do ícone da bandeja.
@@ -374,6 +400,7 @@ impl App {
     fn start_backend(&self) {
         let generation = self.generation.get() + 1;
         self.generation.set(generation);
+        self.finish_plugin_calls(); // o modelo novo não conhece as chamadas antigas
         *self.model.borrow_mut() = CallModel::new();
         self.dial_pending.set(false);
         self.declined.set(None);
@@ -983,6 +1010,7 @@ impl App {
         if matches!(ev, BackendEvent::Sip(alolinux_core::Event::Buddy { .. })) {
             self.render_lists();
         }
+        self.feed_plugins(&notices, self.declined.get());
         for n in notices {
             match n {
                 Notice::IncomingCall { call_id, from }
@@ -1437,6 +1465,7 @@ impl App {
         for (name, f) in [
             ("settings", App::open_settings as fn(&Rc<App>)),
             ("toggle-connection", App::toggle_connection),
+            ("plugins", |a: &Rc<App>| a.open_plugins()),
             ("about", |a: &Rc<App>| a.show_about()),
         ] {
             let action = gio::SimpleAction::new(name, None);
@@ -1963,6 +1992,7 @@ fn build_widgets(application: &adw::Application) -> Widgets {
     header.set_title_widget(Some(&title));
     let menu = gio::Menu::new();
     menu.append(Some("Configurações"), Some("app.settings"));
+    menu.append(Some("Plugins"), Some("app.plugins"));
     menu.append(Some("Sobre"), Some("app.about"));
     menu.append(Some("Sair"), Some("app.quit"));
     let menu_button = gtk::MenuButton::builder()
