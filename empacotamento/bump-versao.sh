@@ -12,7 +12,8 @@ nova="${1:?uso: $0 X.Y.Z}"
 grep -q "^## \[$nova\]" CHANGELOG.md || { echo "adicione a seção [$nova] ao CHANGELOG.md antes" >&2; exit 1; }
 
 sed -i "0,/^version = \".*\"/s//version = \"$nova\"/" Cargo.toml
-cargo update --workspace --offline >/dev/null
+# Offline primeiro; sem as dependências no cache do host (ex.: build só no Docker), usa a rede.
+cargo update --workspace --offline >/dev/null 2>&1 || cargo update --workspace >/dev/null
 git commit -am "Versão $nova"
 git tag -a "v$nova" -m "Versão $nova"
 echo "Criada a tag v$nova. Publique com: git push && git push origin v$nova"
