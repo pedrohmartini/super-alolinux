@@ -191,3 +191,89 @@ fn dialing_a_missing_extension_reports_the_end_of_the_call() {
     assert!(reason.contains("Not Found"), "{reason}");
     assert!(model.can_dial());
 }
+
+#[test]
+#[ignore = "requer o Asterisk de teste (docker compose up)"]
+fn example_plugin_records_a_real_call() {
+    use alolinux_core::plugins::{CallFeed, PluginDirs, PluginHost};
+    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let data = std::env::temp_dir().join(format!("alolinux-plugin-e2e-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    let dirs = PluginDirs::new(data.clone());
+    let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/plugins/registro-ligacoes");
+    dirs.install(&example).unwrap();
+    dirs.set_enabled("registro-ligacoes", true).unwrap();
+    let host = PluginHost::spawn(dirs.clone(), |_| {});
+
+    let cfg = Config::parse(
+        r#"
+codecs = ["PCMU"]
+[account]
+server = "127.0.0.1"
+username = "1001"
+password = "teste1001"
+"#,
+    )
+    .unwrap();
+    let (tx, rx) = channel();
+    let backend = Backend::spawn(
+        cfg,
+        SessionOptions {
+            null_audio: true,
+            ..Default::default()
+        },
+        move |ev| {
+            let _ = tx.send(ev);
+        },
+    );
+
+    // Como a janela faz: modelo → avisos → eventos dos plugins.
+    let mut model = CallModel::new();
+    let mut feed = CallFeed::default();
+    let mut hung_up = false;
+    let mut connected_since = None;
+    let deadline = Instant::now() + Duration::from_secs(40);
+    let mut ended = false;
+    while !ended {
+        assert!(Instant::now() < deadline, "tempo esgotado: {model:?}");
+        if let Ok(ev) = rx.recv_timeout(Duration::from_millis(100)) {
+            let was = model.registration.clone();
+            let notices = model.apply(&ev, Instant::now());
+            for e in feed.observe(&model, &notices, None, "1001", 1) {
+                host.send(e);
+            }
+            if was != Registration::Registered && model.registration == Registration::Registered {
+                backend.send(Command::Call("600".into()));
+            }
+            ended = notices
+                .iter()
+                .any(|n| matches!(n, Notice::CallEnded { .. }));
+        }
+        if let Some(c) = model.current().filter(|c| c.is_connected()) {
+            let since = *connected_since.get_or_insert_with(Instant::now);
+            if !hung_up && since.elapsed() > Duration::from_secs(2) {
+                backend.send(Command::Hangup(c.id));
+                hung_up = true;
+            }
+        }
+    }
+    drop(host); // entrega o que está na fila
+    let text = std::fs::read_to_string(dirs.data("registro-ligacoes").join("ligacoes.jsonl"))
+        .expect("o plugin gravou o arquivo");
+    println!("{text}");
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 4, "{text}");
+    for (line, event) in lines
+        .iter()
+        .zip(["hello", "call_started", "call_answered", "call_ended"])
+    {
+        assert!(
+            line.starts_with(&format!("{{\"event\":\"{event}\"")),
+            "{line}"
+        );
+    }
+    assert!(lines[3].contains("\"number\":\"600\""));
+    assert!(lines[3].contains("\"outcome\":\"answered\""));
+    let _ = std::fs::remove_dir_all(&data);
+}

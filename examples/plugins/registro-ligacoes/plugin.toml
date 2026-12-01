@@ -1,0 +1,5 @@
+name = "Registro de ligações"
+version = "1.0"
+description = "Exemplo: grava cada evento de chamada em um arquivo"
+protocol = 1
+command = "registrar.sh"
