@@ -4,6 +4,11 @@ Versionamento [SemVer](https://semver.org/lang/pt-BR/) com `0.`: **MINOR** para 
 nova, **PATCH** para correção e ajuste de texto/layout. A versão fica no `Cargo.toml`; cada
 release ganha a tag `vX.Y.Z` (veja `empacotamento/bump-versao.sh`).
 
+## [0.4.1] — 2026-12-02
+
+- Recentes: o botão de ligar não liga mais na hora. Ele abre a aba **Discar** com o número
+  já preenchido, para conferir (ou editar) e confirmar com Enter ou o botão Ligar.
+
 ## [0.4.0] — 2026-12-01
 
 - Registro de eventos (Menu → "Registro de eventos"): mostra, com data e hora, o registro do

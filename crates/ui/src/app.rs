@@ -95,6 +95,8 @@ struct Widgets {
     hold_button: gtk::Button,
     add_button: gtk::Button,
     transfer_button: gtk::Button,
+    /// Abas da tela principal (Discar, Recentes, Favoritos, Contatos).
+    views: adw::ViewStack,
     recents_list: gtk::ListBox,
     favorites_list: gtk::ListBox,
     contacts_list: gtk::ListBox,
@@ -601,8 +603,10 @@ impl App {
         self.fill_dial(target);
     }
 
-    /// Coloca um destino no campo de discagem, com o cursor no fim, sem ligar.
+    /// Coloca um destino no campo de discagem, com o cursor no fim, sem ligar, e mostra a
+    /// aba Discar (o pedido pode vir de outra aba, como Recentes).
     fn fill_dial(&self, target: &str) {
+        self.w.views.set_visible_child_name("keypad");
         self.w.entry.set_text(target);
         self.w.entry.set_position(-1);
         self.w.entry.grab_focus_without_selecting();
@@ -662,10 +666,11 @@ impl App {
                 "app.toggle-favorite",
                 &e.number,
             ));
+            // Não liga direto: leva o número à aba Discar para conferir antes.
             row.add_suffix(&action_button(
                 "call-start-symbolic",
-                "Ligar",
-                "app.call-number",
+                "Discar este número",
+                "app.fill-number",
                 &e.number,
             ));
             w.recents_list.append(&row);
@@ -2187,6 +2192,7 @@ fn build_widgets(application: &adw::Application) -> Widgets {
         hold_button,
         add_button,
         transfer_button,
+        views,
         recents_list,
         favorites_list,
         contacts_list,
