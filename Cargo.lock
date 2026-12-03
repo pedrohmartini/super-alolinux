@@ -24,7 +24,7 @@ dependencies = [
 
 [[package]]
 name = "alolinux-cli"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "alolinux-core",
  "clap",
@@ -33,7 +33,7 @@ dependencies = [
 
 [[package]]
 name = "alolinux-core"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "keyring",
  "pjsua",
@@ -44,7 +44,7 @@ dependencies = [
 
 [[package]]
 name = "alolinux-ui"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "alolinux-core",
  "async-channel",
@@ -1387,7 +1387,7 @@ dependencies = [
 
 [[package]]
 name = "pjsua"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "pjsua-sys",
  "serde_json",
@@ -1395,7 +1395,7 @@ dependencies = [
 
 [[package]]
 name = "pjsua-sys"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "bindgen",
  "sha2",
