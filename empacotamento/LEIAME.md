@@ -15,9 +15,11 @@ A configuração fica em `~/.config/super-alolinux/config.toml`.
 
 ## Áudio
 
-Em **Configurações → Áudio** escolha o microfone e o alto-falante (ou o fone USB).
-`pipewire` e `default` passam pelo servidor de som do sistema; `plughw:` fala direto
-com o hardware, mas só funciona se nenhum outro programa estiver usando a placa.
+Em **Configurações → Áudio → Dispositivos** escolha o microfone e o alto-falante pelo nome
+do aparelho (ex.: o fone USB). "Padrão do sistema" segue o que estiver escolhido nas
+Configurações de Som. O **Dispositivo do toque** pode ser outro, por exemplo o alto-falante
+do notebook, para ouvir a chamada chegar mesmo sem o fone. Se aparecer o aviso de volume
+baixo ou mudo, suba o volume daquele aparelho nas Configurações de Som do sistema.
 
 ## Segundo plano e bandeja
 
