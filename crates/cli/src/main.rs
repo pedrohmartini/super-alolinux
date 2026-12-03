@@ -125,6 +125,9 @@ fn devices(cli: &Cli) -> ExitCode {
                     "{:>3}  {:<8} {:<3} {:<3}  {}",
                     d.id, d.driver, d.inputs, d.outputs, d.name
                 );
+                if let Some(desc) = &d.description {
+                    println!("{:>22}({desc})", "");
+                }
             }
             ExitCode::SUCCESS
         }

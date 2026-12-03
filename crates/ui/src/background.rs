@@ -8,10 +8,25 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 /// O que o usuário pediu pelo ícone da bandeja.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrayEvent {
-    Show,
-    Quit,
+    /// Mostrar a janela, com o token de ativação que o painel mandou (se mandou).
+    Show(Option<String>),
+    /// Sair; o token também precisa ser usado (ver `App::quit_activated`).
+    Quit(Option<String>),
+}
+
+/// Token de ativação (XDG activation) do clique em andamento. O painel do GNOME cria um por
+/// clique e mostra o cursor de "ocupado" até o programa usá-lo (ou o tempo esgotar). Ele pode
+/// chegar um pouco depois do clique: tenta por até ~20 ms.
+fn activation_token() -> Option<String> {
+    for _ in 0..10 {
+        if let Some(t) = ksni::current_xdg_activation_token() {
+            return Some(t);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    None
 }
 
 struct AloTray {
@@ -35,7 +50,7 @@ impl ksni::Tray for AloTray {
     }
     // Clique simples no ícone abre a janela (o menu fica para o clique direito).
     fn activate(&mut self, _x: i32, _y: i32) {
-        let _ = self.tx.try_send(TrayEvent::Show);
+        let _ = self.tx.try_send(TrayEvent::Show(activation_token()));
     }
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         use ksni::menu::StandardItem;
@@ -51,7 +66,7 @@ impl ksni::Tray for AloTray {
                 label: "Abrir".into(),
                 icon_name: "view-restore-symbolic".into(),
                 activate: Box::new(|t: &mut Self| {
-                    let _ = t.tx.try_send(TrayEvent::Show);
+                    let _ = t.tx.try_send(TrayEvent::Show(activation_token()));
                 }),
                 ..Default::default()
             }
@@ -60,7 +75,7 @@ impl ksni::Tray for AloTray {
                 label: "Sair".into(),
                 icon_name: "application-exit-symbolic".into(),
                 activate: Box::new(|t: &mut Self| {
-                    let _ = t.tx.try_send(TrayEvent::Quit);
+                    let _ = t.tx.try_send(TrayEvent::Quit(activation_token()));
                 }),
                 ..Default::default()
             }

@@ -6,6 +6,7 @@
 
 mod error;
 mod event;
+mod pipewire;
 mod pjstr;
 
 pub use error::{Error, Result};
@@ -29,6 +30,11 @@ use std::sync::Mutex;
 
 static TX: Mutex<Option<Sender<Event>>> = Mutex::new(None);
 static IN_USE: AtomicBool = AtomicBool::new(false);
+/// Aparelhos do PipeWire registrados no ALSA do PJSIP nesta inicialização.
+static PW_NODES: Mutex<Vec<pipewire::Node>> = Mutex::new(Vec::new());
+
+pub use pipewire::NODE_PREFIX as PIPEWIRE_NODE_PREFIX;
+pub use pipewire::{output_volume as pipewire_output_volume, OutputVolume};
 
 fn emit(ev: Event) {
     if let Ok(guard) = TX.lock() {
@@ -299,7 +305,10 @@ impl AccountConfig {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AudioDevice {
     pub id: i32,
+    /// Nome ALSA (o que vai no `config.toml`).
     pub name: String,
+    /// Nome amigável, para aparelhos do PipeWire (ex.: "Áudio interno Estéreo analógico").
+    pub description: Option<String>,
     pub driver: String,
     pub inputs: u32,
     pub outputs: u32,
@@ -331,6 +340,8 @@ pub struct Endpoint {
     ring: Mutex<Option<RingPort>>,
     /// Dispositivo próprio do toque, já resolvido na inicialização (`None` = o da chamada).
     ring_device: Option<i32>,
+    /// Volume do toque (1.0 = volume original, até [`MAX_RING_VOLUME`]), em bits de `f32`.
+    ring_volume: std::sync::atomic::AtomicU32,
     /// Teste do microfone (medidor de nível) em andamento.
     mic: Mutex<Option<MicMonitor>>,
     /// Ganho do microfone (1.0 = sem alteração) e estado do mudo; juntos definem o nível do slot 0.
@@ -359,6 +370,7 @@ impl Endpoint {
             Ok(transport_id) => Ok((
                 Endpoint {
                     ring: Mutex::new(None),
+                    ring_volume: std::sync::atomic::AtomicU32::new(1.0f32.to_bits()),
                     mic: Mutex::new(None),
                     mic_gain: std::sync::atomic::AtomicU32::new(1.0f32.to_bits()),
                     mic_muted: AtomicBool::new(false),
@@ -673,9 +685,32 @@ impl Endpoint {
         }
         if let Some(t) = tone {
             // SAFETY: o pjsua está iniciado (existe um Endpoint).
-            *cur = Some(unsafe { RingPort::start(t, self.ring_device)? });
+            *cur = Some(unsafe { RingPort::start(t, self.ring_device, self.ring_volume())? });
         }
         Ok(())
+    }
+
+    /// Volume do toque: 1.0 = volume original, de 0.0 a [`MAX_RING_VOLUME`]. Se o toque está
+    /// tocando, recomeça já com o volume novo (para ouvir a diferença na hora).
+    pub fn set_ringtone_volume(&self, volume: f32) -> Result<()> {
+        register_current_thread();
+        let volume = volume.clamp(0.0, MAX_RING_VOLUME);
+        self.ring_volume.store(volume.to_bits(), Ordering::Relaxed);
+        let mut cur = self.ring.lock().unwrap();
+        if let Some(old) = cur.take() {
+            let tone = old.tone;
+            // SAFETY: `old` foi criado por `RingPort::start` e ainda não foi destruído; o pjsua
+            // está iniciado (existe um Endpoint).
+            unsafe {
+                old.stop();
+                *cur = Some(RingPort::start(tone, self.ring_device, volume)?);
+            }
+        }
+        Ok(())
+    }
+
+    fn ring_volume(&self) -> f32 {
+        f32::from_bits(self.ring_volume.load(Ordering::Relaxed))
     }
 
     /// Começa a medir o nível do microfone (`None` = padrão do sistema), sem chamada. A medição
@@ -686,7 +721,8 @@ impl Endpoint {
         let id = match device {
             // SAFETY: o pjsua está iniciado (existe um Endpoint).
             Some(spec) => unsafe { resolve_device(&enum_audio_devices()?, spec, true)? },
-            None => -1, // PJMEDIA_AUD_DEFAULT_CAPT_DEV
+            // SAFETY: idem.
+            None => unsafe { system_default_device(&enum_audio_devices()?, true).unwrap_or(-1) },
         };
         let mut cur = self.mic.lock().unwrap();
         if let Some(old) = cur.take() {
@@ -841,6 +877,15 @@ impl Drop for Endpoint {
 
 /// Maior ganho/volume aceito (o bridge do pjsua guarda o nível em 8 bits: 2.0 = +6 dB).
 pub const MAX_MIC_GAIN: f32 = 2.0;
+/// Volume máximo do toque (2.0 = o dobro do original; o toque normal fica perto do limite do
+/// 16 bits nesse ponto).
+pub const MAX_RING_VOLUME: f32 = 2.0;
+
+/// Amplitude do gerador de tom (0..32767) para um volume base e um multiplicador. Nunca 0:
+/// para o PJSIP, volume 0 quer dizer "volume padrão", não silêncio.
+fn tone_amplitude(base: i16, volume: f32) -> i16 {
+    (base as f32 * volume).round().clamp(1.0, i16::MAX as f32) as i16
+}
 
 /// Toques que o programa sabe tocar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -865,7 +910,7 @@ struct RingPort {
 unsafe impl Send for RingPort {}
 
 impl RingPort {
-    unsafe fn start(tone: Ringtone, device: Option<i32>) -> Result<RingPort> {
+    unsafe fn start(tone: Ringtone, device: Option<i32>, volume: f32) -> Result<RingPort> {
         // (freq1, freq2, ligado ms, desligado ms, volume 0..32767)
         let pattern: &[(i16, i16, i16, i16, i16)] = match tone {
             Ringtone::Ring => &[(440, 480, 400, 200, 14000), (440, 480, 400, 2000, 14000)],
@@ -886,7 +931,7 @@ impl RingPort {
                     d.freq2 = f2;
                     d.on_msec = on;
                     d.off_msec = off;
-                    d.volume = vol;
+                    d.volume = tone_amplitude(vol, volume);
                     d
                 })
                 .collect();
@@ -1096,16 +1141,61 @@ unsafe fn enum_audio_devices() -> Result<Vec<AudioDevice>> {
             .to_string_lossy()
             .into_owned()
     };
+    let nodes = PW_NODES.lock().unwrap();
     Ok(infos[..count as usize]
         .iter()
-        .map(|i| AudioDevice {
-            id: i.id,
-            name: cstr(&i.name),
-            driver: cstr(&i.driver),
-            inputs: i.input_count,
-            outputs: i.output_count,
+        .map(|i| {
+            let mut d = AudioDevice {
+                id: i.id,
+                name: cstr(&i.name),
+                description: None,
+                driver: cstr(&i.driver),
+                inputs: i.input_count,
+                outputs: i.output_count,
+            };
+            // O ALSA abre uma saída do PipeWire também para captura (grava o que ela toca):
+            // vale o tipo que o PipeWire informa.
+            if let Some(n) = nodes.iter().find(|n| n.alsa_name() == d.name) {
+                d.description = Some(n.description.clone());
+                if n.output {
+                    d.inputs = 0;
+                } else {
+                    d.outputs = 0;
+                }
+            }
+            d
         })
         .collect())
+}
+
+/// Acrescenta os aparelhos do PipeWire à lista de dispositivos ALSA do PJSIP. Os dispositivos
+/// de sempre vêm primeiro e na mesma ordem: o "padrão do sistema" (primeiro da lista) não muda.
+unsafe fn register_pipewire_nodes() -> Result<()> {
+    let nodes = pipewire::nodes();
+    if nodes.is_empty() {
+        PW_NODES.lock().unwrap().clear();
+        return Ok(());
+    }
+    let max = sys::PJMEDIA_AUD_DEV_MAX_DEVS as usize;
+    let mut names: Vec<String> = enum_audio_devices()?
+        .into_iter()
+        .map(|d| d.name)
+        .filter(|n| !n.starts_with(pipewire::NODE_PREFIX))
+        .collect();
+    names.truncate(max.saturating_sub(nodes.len()));
+    names.extend(nodes.iter().map(|n| n.alsa_name()));
+    names.truncate(max);
+    let cnames: Vec<CString> = names
+        .iter()
+        .filter_map(|n| CString::new(n.as_str()).ok())
+        .collect();
+    let mut ptrs: Vec<*const c_char> = cnames.iter().map(|c| c.as_ptr()).collect();
+    *PW_NODES.lock().unwrap() = nodes;
+    // SAFETY: `ptrs` aponta para `cnames`, vivos durante a chamada; o PJSIP copia os nomes.
+    check(
+        sys::pjmedia_aud_alsa_set_devices(ptr::null_mut(), ptrs.len() as _, ptrs.as_mut_ptr()),
+        "registrar aparelhos do PipeWire",
+    )
 }
 
 /// Escolhe um dispositivo por id numérico, nome exato ou trecho do nome.
@@ -1149,23 +1239,43 @@ fn resolve_device(devs: &[AudioDevice], spec: &str, input: bool) -> Result<i32> 
 }
 
 unsafe fn apply_audio_devices(capture: Option<&str>, playback: Option<&str>) -> Result<()> {
-    if capture.is_none() && playback.is_none() {
-        return Ok(());
-    }
     let devs = enum_audio_devices()?;
     let mut prm: sys::pjsua_snd_dev_param = std::mem::zeroed();
     sys::pjsua_snd_dev_param_default(&mut prm);
-    if let Some(c) = capture {
-        prm.capture_dev = resolve_device(&devs, c, true)?;
+    // Um aparelho do PipeWire escolhido pode estar desconectado (fone USB): aí vale o padrão
+    // do sistema, em vez de o programa não iniciar.
+    let pick = |spec: Option<&str>, input: bool| match spec {
+        None => Ok(system_default_device(&devs, input)),
+        Some(spec) => match resolve_device(&devs, spec, input) {
+            Err(_) if spec.starts_with(pipewire::NODE_PREFIX) => {
+                Ok(system_default_device(&devs, input))
+            }
+            r => r.map(Some),
+        },
+    };
+    if let Some(id) = pick(capture, true)? {
+        prm.capture_dev = id;
     }
-    if let Some(p) = playback {
-        prm.playback_dev = resolve_device(&devs, p, false)?;
+    if let Some(id) = pick(playback, false)? {
+        prm.playback_dev = id;
     }
     prm.mode = sys::pjsua_snd_dev_mode_PJSUA_SND_DEV_NO_IMMEDIATE_OPEN;
     check(
         sys::pjsua_set_snd_dev2(&prm),
         "definir dispositivos de áudio",
     )
+}
+
+/// O "padrão do sistema" de verdade: o dispositivo ALSA `default` (com PipeWire ou PulseAudio,
+/// o servidor de som). O padrão do PJSIP é só o primeiro da lista, que pode ser um plugin que
+/// abre o hardware direto (ex.: `lavrate`, que vai para `plug:hw`) e briga com o PipeWire.
+/// `None`: nenhum desses existe; fica o padrão do PJSIP.
+fn system_default_device(devs: &[AudioDevice], input: bool) -> Option<i32> {
+    ["default", "pipewire", "pulse"].iter().find_map(|name| {
+        devs.iter()
+            .find(|d| d.name == *name && if input { d.inputs > 0 } else { d.outputs > 0 })
+            .map(|d| d.id)
+    })
 }
 
 unsafe fn apply_codecs(codecs: &[String]) -> Result<()> {
@@ -1242,6 +1352,8 @@ unsafe fn init_inner(cfg: &EndpointConfig) -> Result<sys::pjsua_transport_id> {
     }
 
     check(sys::pjsua_init(&ua, &log, &media), "pjsua_init")?;
+    // Sem PipeWire (ou com falha), seguem só os dispositivos ALSA de sempre.
+    let _ = register_pipewire_nodes();
 
     let mut tcfg: sys::pjsua_transport_config = std::mem::zeroed();
     sys::pjsua_transport_config_default(&mut tcfg);
@@ -1457,6 +1569,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ring_amplitude_scales_and_never_hits_zero() {
+        assert_eq!(tone_amplitude(14000, 1.0), 14000);
+        assert_eq!(tone_amplitude(14000, 0.5), 7000);
+        assert_eq!(tone_amplitude(14000, 2.0), 28000);
+        assert_eq!(tone_amplitude(30000, 2.0), i16::MAX);
+        assert_eq!(tone_amplitude(14000, 0.0), 1); // 0 seria "volume padrão" no PJSIP
+    }
+
+    #[test]
     fn dialog_states() {
         assert_eq!(dialog_to_state("", ""), BuddyState::Idle);
         assert_eq!(dialog_to_state("terminated", ""), BuddyState::Idle);
@@ -1469,10 +1590,25 @@ mod tests {
         AudioDevice {
             id,
             name: name.into(),
+            description: None,
             driver: "ALSA".into(),
             inputs,
             outputs,
         }
+    }
+
+    #[test]
+    fn system_default_is_the_alsa_default_not_the_first_device() {
+        let devs = [
+            dev(0, "lavrate", 1, 1), // plugin que vai direto ao hardware
+            dev(1, "pipewire", 1, 1),
+            dev(2, "default", 1, 1),
+        ];
+        assert_eq!(system_default_device(&devs, true), Some(2));
+        assert_eq!(system_default_device(&devs, false), Some(2));
+        let no_default = [dev(0, "lavrate", 1, 1), dev(1, "pipewire", 0, 1)];
+        assert_eq!(system_default_device(&no_default, false), Some(1));
+        assert_eq!(system_default_device(&no_default, true), None);
     }
 
     #[test]

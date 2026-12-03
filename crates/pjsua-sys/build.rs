@@ -152,6 +152,8 @@ const CONFIG_SITE: &str = "\
 #define PJMEDIA_HAS_WEBRTC_AEC 1
 #define PJSUA_MAX_CALLS 8
 #define PJSUA_MAX_ACC 8
+/* Nomes de dispositivo do PipeWire (`pipewire:NODE=alsa_output.usb-...`) passam de 64. */
+#define PJMEDIA_AUD_DEV_INFO_NAME_LEN 256
 ";
 
 fn pkg_config(prefix: &Path, args: &[&str]) -> String {

@@ -45,6 +45,10 @@ pub enum Command {
     SetMicGain(u32),
     /// Volume do fone/alto-falante em % (100 = sem alteração, até 200), valendo na hora.
     SetSpeakerVolume(u32),
+    /// Volume do toque em % (100 = volume original, até 200), valendo na hora.
+    SetRingtoneVolume(u32),
+    /// Teste do toque: `true` toca até receber `false` (ou chegar uma chamada).
+    RingTest(bool),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -211,6 +215,8 @@ impl Backend {
                 }
                 let mut rings = RingTracker::default();
                 let mut ring_now: Option<Ringtone> = None;
+                let mut ring_testing = false;
+                let mut ring_test_now: Option<Ringtone> = None;
                 let mut mic_testing = false;
                 const MIC_POLL: Duration = Duration::from_millis(60);
                 let mut next_mic = Instant::now();
@@ -321,6 +327,7 @@ impl Backend {
                             }
                             next_mic = Instant::now();
                         }
+                        Msg::Cmd(Command::RingTest(on)) => ring_testing = on,
                         Msg::Cmd(cmd) => {
                             // Chamada nova usa o microfone: o teste termina.
                             if mic_testing && matches!(cmd, Command::Call(_) | Command::Answer(_)) {
@@ -332,10 +339,21 @@ impl Backend {
                         }
                     }
                     // Só quando muda: uma falha (dispositivo ocupado) é avisada uma vez, não a cada evento.
+                    // Uma chamada de verdade tocando encerra o teste do toque.
                     let want = rings.desired();
-                    if want != ring_now {
+                    if want.is_some() {
+                        ring_testing = false;
+                    }
+                    let want_test = ring_testing.then_some(Ringtone::Ring);
+                    if (want, want_test) != (ring_now, ring_test_now) {
+                        let result = if ring_testing {
+                            session.test_ringtone(true)
+                        } else {
+                            session.set_ringtone(want)
+                        };
                         ring_now = want;
-                        if let Err(e) = session.set_ringtone(want) {
+                        ring_test_now = want_test;
+                        if let Err(e) = result {
                             on_event(BackendEvent::Error(format!("Toque de chamada: {e}")));
                         }
                     }
@@ -424,11 +442,17 @@ fn run_command(session: &Session, cmd: Command, on_event: &impl Fn(BackendEvent)
         }
         Command::Watch(_)
         | Command::MicTest(_)
+        | Command::RingTest(_)
         | Command::StartRecording { .. }
         | Command::StopRecording(_) => {} // tratados no laço principal
         Command::SetSpeakerVolume(v) => {
             if let Err(e) = session.set_speaker_volume(v) {
                 err("Não foi possível ajustar o volume", e);
+            }
+        }
+        Command::SetRingtoneVolume(v) => {
+            if let Err(e) = session.set_ringtone_volume(v) {
+                err("Não foi possível ajustar o volume do toque", e);
             }
         }
         Command::SetMicGain(g) => {

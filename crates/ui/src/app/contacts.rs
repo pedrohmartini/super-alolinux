@@ -151,7 +151,8 @@ fn buddy_look(state: Option<BuddyState>) -> (&'static str, &'static str) {
     }
 }
 
-/// Botões de ligar: o número principal e, havendo outros, um menu para escolher.
+/// Botão de ligar. Com um número, liga direto; com mais de um, abre uma lista para escolher
+/// para qual ligar (o estado do ramal aparece ao lado, quando se sabe).
 fn add_call_buttons(
     row: &adw::ActionRow,
     contact: &Contact,
@@ -160,13 +161,16 @@ fn add_call_buttons(
     let Some(primary) = contact.primary() else {
         return;
     };
-    row.add_suffix(&action_button(
-        "call-start-symbolic",
-        &format!("Ligar para {}", primary.number),
-        "app.call-number",
-        &normalize(&primary.number),
-    ));
-    let menu = gio::Menu::new();
+    if contact.numbers.len() < 2 {
+        row.add_suffix(&action_button(
+            "call-start-symbolic",
+            &format!("Ligar para {}", primary.number),
+            "app.call-number",
+            &normalize(&primary.number),
+        ));
+        return;
+    }
+    let numbers = gio::Menu::new();
     for n in &contact.numbers {
         let mut label = format!("{} • {}", n.kind.label(), n.number);
         let state = state_of(n);
@@ -179,25 +183,25 @@ fn add_call_buttons(
             Some("app.call-number"),
             Some(&normalize(&n.number).to_variant()),
         );
-        menu.append_item(&item);
+        numbers.append_item(&item);
     }
-    let more = gtk::MenuButton::builder()
-        .icon_name("pan-down-symbolic")
+    let menu = gio::Menu::new();
+    menu.append_section(
+        Some(&format!("Ligar para {}", contact.name).replace('_', "__")),
+        &numbers,
+    );
+    let button = gtk::MenuButton::builder()
+        .icon_name("call-start-symbolic")
         .menu_model(&menu)
-        .tooltip_text("Outros números")
+        .tooltip_text(format!("Ligar ({} números)", contact.numbers.len()))
         .valign(gtk::Align::Center)
         .build();
-    more.add_css_class("flat");
-    // O menu abre para dentro da janela.
-    if let Some(popover) = more.popover() {
+    button.add_css_class("flat");
+    // A lista abre para dentro da janela.
+    if let Some(popover) = button.popover() {
         popover.set_halign(gtk::Align::End);
     }
-    // Com um número só, o botão fica invisível mas ocupa o lugar: as colunas se alinham.
-    if contact.numbers.len() < 2 {
-        more.set_opacity(0.0);
-        more.set_sensitive(false);
-    }
-    row.add_suffix(&more);
+    row.add_suffix(&button);
 }
 
 /// Linha de contato: clicar abre o formulário.

@@ -280,6 +280,7 @@ impl Session {
 
         endpoint.set_mic_gain(config.audio.mic_gain as f32 / 100.0)?;
         endpoint.set_speaker_volume(config.audio.speaker_volume as f32 / 100.0)?;
+        endpoint.set_ringtone_volume(config.audio.ringtone_volume as f32 / 100.0)?;
         Ok((
             Session {
                 endpoint,
@@ -390,6 +391,18 @@ impl Session {
     pub fn set_ringtone(&self, tone: Option<pjsua::Ringtone>) -> Result<(), SessionError> {
         let tone = tone.filter(|_| self.config.audio.ringtone);
         Ok(self.endpoint.set_ringtone(tone)?)
+    }
+
+    /// Toca o toque de chamada para teste (mesmo com `audio.ringtone` desligado) ou para.
+    pub fn test_ringtone(&self, on: bool) -> Result<(), SessionError> {
+        Ok(self
+            .endpoint
+            .set_ringtone(on.then_some(pjsua::Ringtone::Ring))?)
+    }
+
+    /// Volume do toque em % (100 = volume original, até 200), valendo na hora.
+    pub fn set_ringtone_volume(&self, percent: u32) -> Result<(), SessionError> {
+        Ok(self.endpoint.set_ringtone_volume(percent as f32 / 100.0)?)
     }
 
     /// Começa (`Some`) ou termina (`None`) o teste do microfone; o nome vazio é o padrão.

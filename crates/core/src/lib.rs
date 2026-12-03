@@ -22,6 +22,9 @@ pub use call_model::{
 };
 pub use config::{Config, ConfigError, EchoCanceller};
 pub use eventlog::EventLogConfig;
-pub use pjsua::{AudioDevice, BuddyState, CallId, CallStats, Event, MwiSummary, ReconnectCause};
+pub use pjsua::{
+    pipewire_output_volume, AudioDevice, BuddyState, CallId, CallStats, Event, MwiSummary,
+    OutputVolume, ReconnectCause, PIPEWIRE_NODE_PREFIX,
+};
 pub use quality::{fmt_decimal, fmt_ms, Cause, QualityMonitor, Rating, Summary};
 pub use session::{enumerate_audio_devices, Session, SessionError, SessionOptions};

@@ -6,7 +6,7 @@ mod plugins;
 mod quality;
 
 use crate::background::{self, Background, TrayEvent};
-use crate::settings::{self, SavedSettings, SettingsHandle};
+use crate::settings::{self, Preview, SavedSettings, SettingsHandle};
 use adw::prelude::*;
 use alolinux_core::contacts::{contacts_path, Contacts};
 use alolinux_core::plugins::{CallFeed, PluginDirs, PluginHost, PluginInfo, PluginUpdate};
@@ -23,7 +23,7 @@ use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const KEYS: [&str; 12] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#"];
 /// Acesso à caixa postal no FreePBX/Asterisk (padrão `*97`).
@@ -201,6 +201,16 @@ impl App {
         self.w.window.present();
     }
 
+    /// Mostra a janela usando o token de ativação recebido de fora (bandeja). Usar o token
+    /// encerra o cursor de "ocupado" que o GNOME mostra após o clique e, no Wayland, é o que
+    /// permite trazer a janela para a frente.
+    pub fn present_activated(&self, token: Option<&str>) {
+        if let Some(t) = token {
+            self.w.window.set_startup_id(t);
+        }
+        self.w.window.present();
+    }
+
     /// Fechar a janela só a esconde (configuração `ui.background`, ligada por padrão).
     fn background_enabled(&self) -> bool {
         self.config
@@ -216,6 +226,56 @@ impl App {
     }
 
     /// Sair de verdade: desliga as chamadas e encerra o aplicativo.
+    /// Sair pela bandeja. A bandeja do GNOME cria um token de ativação a cada clique no menu e
+    /// mostra o cursor de "ocupado" até uma janela usá-lo (ou ~15 s depois); sair sem usá-lo
+    /// deixa o cursor ocupado mesmo com o programa já fechado. Por isso a janela é ativada com
+    /// o token antes de sair (se estava escondida, quase transparente). O mutter descarta
+    /// o token entregue antes de a janela existir para ele (`maybe_activate`, mutter 50), e é
+    /// isso que o `present()` de uma janela escondida faz: o token é entregue de novo depois
+    /// que ela aparece.
+    pub fn quit_activated(self: &Rc<Self>, token: Option<&str>) {
+        let Some(t) = token else {
+            self.quit();
+            return;
+        };
+        let window = &self.w.window;
+        let done = Rc::new(Cell::new(false));
+        let finish = {
+            let (app, done) = (self.clone(), done.clone());
+            move || {
+                if !done.replace(true) {
+                    app.quit();
+                }
+            }
+        };
+        // Limite, caso a janela nunca apareça.
+        glib::timeout_add_local_once(Duration::from_secs(3), finish.clone());
+        let activate = {
+            let (window, token, finish) = (window.clone(), t.to_string(), finish);
+            move || {
+                window.set_startup_id(&token);
+                window.present();
+                // Tempo de o compositor processar a ativação antes de o processo terminar.
+                glib::timeout_add_local_once(Duration::from_millis(200), finish.clone());
+            }
+        };
+        if window.is_visible() {
+            activate();
+            return;
+        }
+        // Quase invisível: com opacidade 0 o GTK não desenha nada, a janela não chega a aparecer
+        // para o compositor e o token é descartado.
+        window.set_opacity(0.01);
+        let activate = RefCell::new(Some(activate));
+        window.connect_map(move |_| {
+            if let Some(activate) = activate.borrow_mut().take() {
+                // Espera o primeiro quadro chegar ao compositor (aí a janela existe para ele).
+                glib::timeout_add_local_once(Duration::from_millis(150), activate);
+            }
+        });
+        window.present();
+    }
+
     pub fn quit(&self) {
         let ids: Vec<CallId> = self.model.borrow().calls.iter().map(|c| c.id).collect();
         for id in ids {
@@ -338,8 +398,8 @@ impl App {
             while let Ok(ev) = tray_rx.recv().await {
                 let Some(app) = weak.upgrade() else { break };
                 match ev {
-                    TrayEvent::Show => app.present(),
-                    TrayEvent::Quit => app.quit(),
+                    TrayEvent::Show(token) => app.present_activated(token.as_deref()),
+                    TrayEvent::Quit(token) => app.quit_activated(token.as_deref()),
                 }
             }
         });
@@ -482,6 +542,27 @@ impl App {
         if let Some(b) = self.backend.borrow().as_ref() {
             b.send(cmd);
         }
+    }
+
+    /// A janela está na tela (nem escondida na bandeja, nem minimizada).
+    fn window_in_view(&self) -> bool {
+        let w = &self.w.window;
+        w.is_visible() && !w.is_suspended()
+    }
+
+    /// Aviso informativo (chamada encerrada, recado novo...): com a janela na tela não mostra
+    /// nada, para não cobrir os botões (o resultado já aparece nas listas); com ela escondida
+    /// ou minimizada, vira notificação do sistema.
+    fn notify_away(&self, id: &str, text: &str, button: Option<(&str, &str)>) {
+        if self.window_in_view() {
+            return;
+        }
+        let note = gio::Notification::new("Super AloLinux");
+        note.set_body(Some(text));
+        if let Some((label, action)) = button {
+            note.add_button(label, action);
+        }
+        self.app.send_notification(Some(id), &note);
     }
 
     fn toast(&self, text: &str) {
@@ -899,35 +980,36 @@ impl App {
                 Some(app) => app.save_settings(saved),
                 None => Err("o aplicativo está encerrando".into()),
             },
-            move |req| {
+            move |preview| {
                 let Some(app) = weak_mic.upgrade() else {
                     return;
                 };
-                let refuse = if req.is_none() {
+                let (cmd, starting, what) = match preview {
+                    Preview::MicGain(p) => (Command::SetMicGain(p), false, ""),
+                    Preview::RingVolume(p) => (Command::SetRingtoneVolume(p), false, ""),
+                    Preview::MicTest(req) => {
+                        (Command::MicTest(req.clone()), req.is_some(), "o microfone")
+                    }
+                    Preview::RingTest(on) => (Command::RingTest(on), on, "o toque"),
+                };
+                let refuse = if !starting {
                     None
                 } else if app.backend.borrow().is_none() {
-                    Some("Conecte-se ao servidor para testar o microfone")
+                    Some(format!("Conecte-se ao servidor para testar {what}"))
                 } else if !app.model.borrow().calls.is_empty() {
-                    Some("O microfone está em uso pela chamada")
+                    Some("Termine a chamada antes de testar".to_string())
                 } else {
                     None
                 };
                 match refuse {
                     Some(msg) => {
-                        app.toast(msg);
+                        app.toast(&msg);
                         if let Some(h) = app.settings.borrow().as_ref() {
                             h.reset_mic_test();
+                            h.reset_ring_test();
                         }
                     }
-                    None => app.send(Command::MicTest(req)),
-                }
-            },
-            {
-                let weak = Rc::downgrade(self);
-                move |percent| {
-                    if let Some(app) = weak.upgrade() {
-                        app.send(Command::SetMicGain(percent));
-                    }
+                    None => app.send(cmd),
                 }
             },
         );
@@ -935,11 +1017,19 @@ impl App {
         handle.on_closed(move || {
             if let Some(app) = weak.upgrade() {
                 app.settings.borrow_mut().take();
-                app.send(Command::MicTest(None)); // o teste do microfone não sobrevive à janela
-                                                  // Cancelar: o ganho volta ao valor salvo (se salvou, a sessão reinicia com o novo).
-                let saved = app.config.borrow().as_ref().map(|c| c.audio.mic_gain);
-                if let Some(g) = saved {
-                    app.send(Command::SetMicGain(g));
+                // Os testes não sobrevivem à janela.
+                app.send(Command::MicTest(None));
+                app.send(Command::RingTest(false));
+                // Cancelar: ganho e volume do toque voltam ao salvo (se salvou, a sessão
+                // reinicia com o novo).
+                let saved = app
+                    .config
+                    .borrow()
+                    .as_ref()
+                    .map(|c| (c.audio.mic_gain, c.audio.ringtone_volume));
+                if let Some((gain, ring)) = saved {
+                    app.send(Command::SetMicGain(gain));
+                    app.send(Command::SetRingtoneVolume(ring));
                 }
             }
         });
@@ -1135,23 +1225,37 @@ impl App {
                         if let Some(quality) = quality {
                             text = format!("{text} • {quality}");
                         }
-                        self.toast(&text);
+                        self.notify_away("call-ended", &text, None);
                     }
                     self.record_history(&n, declined);
                 }
-                Notice::TransferDone { .. } => self.toast("Chamada transferida"),
-                Notice::NewVoicemail { new } => self.toast(&format!(
-                    "Novo recado na caixa postal ({new} {})",
-                    if new == 1 { "nova" } else { "novas" }
-                )),
+                Notice::TransferDone { .. } => {
+                    self.notify_away("transfer", "Chamada transferida", None)
+                }
+                Notice::NewVoicemail { new } => self.notify_away(
+                    "voicemail",
+                    &format!(
+                        "Novo recado na caixa postal ({new} {})",
+                        if new == 1 { "nova" } else { "novas" }
+                    ),
+                    None,
+                ),
                 Notice::RecordingSaved(path) => {
                     eprintln!("gravação salva em {}", path.display());
-                    let toast = adw::Toast::new("Gravação salva");
-                    toast.set_button_label(Some("Abrir pasta"));
-                    toast.set_action_name(Some("app.open-recordings"));
-                    self.w.toasts.add_toast(toast);
+                    self.notify_away(
+                        "recording",
+                        "Gravação salva",
+                        Some(("Abrir pasta", "app.open-recordings")),
+                    );
                 }
-                Notice::Error(msg) => self.toast(&msg),
+                // Erros (ex.: transferência recusada) continuam aparecendo na janela.
+                Notice::Error(msg) => {
+                    if self.window_in_view() {
+                        self.toast(&msg);
+                    } else {
+                        self.notify_away("error", &msg, None);
+                    }
+                }
             }
         }
         self.render();

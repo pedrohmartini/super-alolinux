@@ -4,6 +4,44 @@ Versionamento [SemVer](https://semver.org/lang/pt-BR/) com `0.`: **MINOR** para 
 nova, **PATCH** para correção e ajuste de texto/layout. A versão fica no `Cargo.toml`; cada
 release ganha a tag `vX.Y.Z` (veja `empacotamento/bump-versao.sh`).
 
+## [0.5.0] — 2026-12-03
+
+- Volume do toque de chamada (Configurações → Áudio → Toque), de 0 a 200%, com botão
+  **Testar** para ouvir antes de salvar. Também em `config.toml`: `audio.ringtone_volume`.
+- Dispositivos de áudio: com PipeWire, cada aparelho aparece pelo nome (ex.: "Áudio interno
+  Estéreo analógico", "Plantronics Blackwire 3210 Series") na entrada, na saída e no
+  **Dispositivo do toque**. Assim dá para deixar a chamada no fone e o toque sempre no
+  alto-falante do notebook. Um aparelho escolhido que estiver desconectado cede lugar ao
+  padrão do sistema, sem impedir o programa de iniciar.
+- Aviso em Configurações → Áudio → Dispositivos quando o aparelho onde o toque vai tocar
+  está no mudo ou abaixo de 20% de volume nas configurações de som do sistema (o GNOME guarda
+  um volume para cada aparelho: o alto-falante pode ficar baixo enquanto se usa o fone).
+- Com PipeWire, a lista curta de dispositivos mostra só esses aparelhos; os nomes do ALSA
+  (`pipewire`, `default`, `hw:`…) ficam em "Mostrar todos os dispositivos". Os filtros dos
+  plugins do ALSA (`speex`, `upmix`, `vdownmix`, `jack`, `oss`…) não aparecem mais em lista
+  nenhuma: não servem para chamadas e o `speex` se confundia com o cancelamento de eco.
+- Duração do eco (Configurações → Áudio → Microfone): quanto eco o cancelador apaga, de 50 a
+  800 ms (padrão 200). Fica desabilitada com o cancelamento de eco desligado.
+- Contatos e favoritos: num contato com mais de um telefone, o botão de ligar abre uma lista
+  para escolher o número (com o estado do ramal, quando conhecido). A setinha "Outros
+  números" ao lado saiu; com um telefone só, o botão liga direto como antes.
+- Avisos informativos (chamada encerrada, perdida ou que não completou, chamada transferida,
+  recado novo, gravação salva) não aparecem mais por cima dos botões da janela. Com a janela
+  escondida na bandeja ou minimizada, viram notificação do sistema. Erros e respostas a um
+  clique (ex.: "Não é possível ligar agora") continuam aparecendo na janela.
+- Configurações organizadas em abas (**Conta**, **Áudio**, **Codecs**, **Rede** e **Janela**)
+  abaixo do cabeçalho, no mesmo estilo do Super RDP, em vez de uma lista única e comprida.
+  Áudio e Rede ganharam subgrupos (Dispositivos, Microfone, Toque; Conexão, TLS, NAT).
+- "Ganho automático do microfone": a legenda deixou de dizer "Ainda não medido".
+- Supressão de ruído e ganho automático ficam desabilitados quando o cancelamento de eco
+  escolhido não os suporta (ruído: só WebRTC e WebRTC AEC3; ganho: só WebRTC AEC3).
+- Correção: "Padrão do sistema" na entrada e na saída não funcionava em alguns computadores.
+  O programa usava o primeiro dispositivo da lista do ALSA, que podia ser um plugin ligado
+  direto ao hardware (ex.: `lavrate`) e brigar com o PipeWire. Agora usa o `default` do
+  sistema, que segue o aparelho escolhido nas Configurações do GNOME.
+- Bandeja: abrir a janela pelo ícone (clique ou menu "Abrir") ou sair pelo menu "Sair" não
+  deixa mais o cursor do mouse com o símbolo de "ocupado" por vários segundos.
+
 ## [0.4.1] — 2026-12-02
 
 - Recentes: o botão de ligar não liga mais na hora. Ele abre a aba **Discar** com o número

@@ -96,7 +96,7 @@ pub struct AudioSection {
     /// Id ou parte do nome do dispositivo (veja `alolinux devices`). Vazio = padrão.
     pub capture_device: Option<String>,
     pub playback_device: Option<String>,
-    /// Cancelador de eco em ms (0 desliga). Vazio = padrão do PJSIP.
+    /// Duração do eco que o cancelador apaga, em ms (0 desliga). Vazio = padrão do PJSIP (200).
     pub echo_tail_ms: Option<u32>,
     #[serde(default)]
     pub echo_canceller: EchoCanceller,
@@ -121,6 +121,9 @@ pub struct AudioSection {
     /// Volume do fone/alto-falante em %: 100 = sem alteração (de 0 a 200).
     #[serde(default = "default_mic_gain")]
     pub speaker_volume: u32,
+    /// Volume do toque de chamada em %: 100 = volume original (de 0 a 200).
+    #[serde(default = "default_mic_gain")]
+    pub ringtone_volume: u32,
 }
 
 fn default_mic_gain() -> u32 {
@@ -145,6 +148,7 @@ impl Default for AudioSection {
             ringtone_device: None,
             mic_gain: 100,
             speaker_volume: 100,
+            ringtone_volume: 100,
         }
     }
 }
@@ -257,7 +261,10 @@ transport = "udp"               # "udp", "tcp" ou "tls" (TLS usa a porta 5061 se
 # "hw:"/"plughw:" falam direto com a placa e normalmente estão ocupados pelo servidor de som.
 # capture_device = "pipewire"
 # playback_device = "pipewire"
-# echo_tail_ms = 200
+# Um aparelho específico do PipeWire (como o alto-falante do notebook) tem nome
+# "pipewire:NODE=<nome do aparelho>"; veja a lista com: alolinux devices
+# ringtone_device = "pipewire:NODE=alsa_output.pci-0000_00_1f.3.analog-stereo"
+# echo_tail_ms = 200               # duração do eco que o cancelador apaga, em ms (padrão 200)
 
 # Processamento da voz. Valores medidos com sinal SINTÉTICO (crates/pjsua/tests/echo_processing.rs),
 # que não substitui testar de ouvido na sua sala e com o seu fone:
@@ -274,6 +281,7 @@ transport = "udp"               # "udp", "tcp" ou "tls" (TLS usa a porta 5061 se
 # mic_gain = 100                    # ganho do microfone em % (0 a 200)
 # speaker_volume = 100              # volume do fone/alto-falante em % (0 a 200)
 # ringtone = true                   # toque ao receber chamada
+# ringtone_volume = 100             # volume do toque em % (0 a 200)
 # ringtone_device = "default"       # toque em outro dispositivo que o da chamada
 
 [network]
@@ -480,6 +488,7 @@ mod tests {
         assert!(c.audio.noise_suppression);
         assert!(!c.audio.auto_gain);
         assert_eq!(c.audio.mic_gain, 100);
+        assert_eq!(c.audio.ringtone_volume, 100);
 
         let c = Config::parse(&format!(
             "{MIN}\n[audio]\necho_canceller = \"webrtc\"\necho_aggressiveness = \"aggressive\"\nnoise_suppression = false\nauto_gain = true\n"

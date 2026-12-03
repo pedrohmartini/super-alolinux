@@ -1390,6 +1390,7 @@ name = "pjsua"
 version = "0.4.1"
 dependencies = [
  "pjsua-sys",
+ "serde_json",
 ]
 
 [[package]]
