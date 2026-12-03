@@ -4,6 +4,10 @@ Versionamento [SemVer](https://semver.org/lang/pt-BR/) com `0.`: **MINOR** para 
 nova, **PATCH** para correção e ajuste de texto/layout. A versão fica no `Cargo.toml`; cada
 release ganha a tag `vX.Y.Z` (veja `empacotamento/bump-versao.sh`).
 
+## [0.5.1] — 2026-12-03
+
+- Sobre: o diálogo mostra o logo do programa acima do nome.
+
 ## [0.5.0] — 2026-12-03
 
 - Volume do toque de chamada (Configurações → Áudio → Toque), de 0 a 200%, com botão

@@ -1139,6 +1139,7 @@ impl App {
     fn show_about(&self) {
         let about = adw::AboutDialog::builder()
             .application_name("Super AloLinux")
+            .application_icon("io.github.pedrohmartini.SuperAloLinux")
             .developer_name("Pedro Martini")
             .version(env!("CARGO_PKG_VERSION"))
             .comments("Softphone SIP para FreePBX")
