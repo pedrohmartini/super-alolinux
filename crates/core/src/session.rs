@@ -303,7 +303,7 @@ impl Session {
 
     /// Disca para um ramal/número (ou URI SIP completa).
     pub fn call(&self, target: &str) -> Result<CallId, SessionError> {
-        let uri = self.config.dial_uri(target)?;
+        let uri = self.config.outgoing_uri(target)?;
         Ok(self.endpoint.make_call(self.acc_id, &uri)?)
     }
 
@@ -334,7 +334,7 @@ impl Session {
 
     /// Transferência cega para um ramal/número (ou URI SIP completa).
     pub fn transfer(&self, call_id: CallId, target: &str) -> Result<(), SessionError> {
-        let uri = self.config.dial_uri(target)?;
+        let uri = self.config.outgoing_uri(target)?;
         Ok(self.endpoint.transfer(call_id, &uri)?)
     }
 

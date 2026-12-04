@@ -81,6 +81,8 @@ struct Rows {
     display_name: adw::EntryRow,
     transport: adw::ComboRow,
     srtp: adw::ComboRow,
+    dial_prefix: adw::EntryRow,
+    extension_digits: adw::SpinRow,
     capture: adw::ComboRow,
     playback: adw::ComboRow,
     hw_warning: adw::ActionRow,
@@ -720,6 +722,19 @@ fn build_rows(initial: &Config) -> Rows {
         .active(c.ui.autostart)
         .build();
 
+    let dial_prefix = adw::EntryRow::builder()
+        .title("Prefixo para ligações externas (ex.: 0; vazio = nenhum)")
+        .input_purpose(gtk::InputPurpose::Digits)
+        .build();
+    dial_prefix.set_text(&c.dial.outside_prefix);
+    let extension_digits = adw::SpinRow::with_range(1.0, 10.0, 1.0);
+    extension_digits.set_title("Dígitos dos ramais");
+    extension_digits.set_subtitle(
+        "Números com exatamente esse tamanho são ramais e vão sem prefixo. Os demais recebem o \
+         prefixo, a não ser que já comecem com ele.",
+    );
+    extension_digits.set_value(f64::from(c.dial.extension_digits));
+
     for combo in [&transport, &srtp, &capture, &playback, &echo, &ring_device] {
         show_full_text(combo);
     }
@@ -730,6 +745,8 @@ fn build_rows(initial: &Config) -> Rows {
         display_name,
         transport,
         srtp,
+        dial_prefix,
+        extension_digits,
         capture,
         playback,
         hw_warning,
@@ -786,6 +803,14 @@ fn build_tabs(rows: &Rows, password_note: &str) -> adw::ViewStack {
     ] {
         account.add(w);
     }
+    let dialing = adw::PreferencesGroup::builder()
+        .title("Discagem")
+        .description(
+            "Números colados ou digitados com parênteses, espaços e traços são limpos sozinhos.",
+        )
+        .build();
+    dialing.add(&rows.dial_prefix);
+    dialing.add(&rows.extension_digits);
 
     let devices = adw::PreferencesGroup::builder()
         .title("Dispositivos")
@@ -839,7 +864,7 @@ fn build_tabs(rows: &Rows, password_note: &str) -> adw::ViewStack {
 
     let stack = adw::ViewStack::new();
     for (content, title, icon) in [
-        (tab(&[account]), "Conta", "avatar-default-symbolic"),
+        (tab(&[account, dialing]), "Conta", "avatar-default-symbolic"),
         (
             tab(&[devices, mic, ring]),
             "Áudio",
@@ -877,6 +902,8 @@ fn collect(i: &Inner) -> Result<SavedSettings, String> {
         2 => Srtp::Required,
         _ => Srtp::Off,
     };
+    cfg.dial.outside_prefix = text(&r.dial_prefix);
+    cfg.dial.extension_digits = r.extension_digits.value().round() as u8;
 
     cfg.audio.capture_device = selected_name(&r.capture, &i.capture_names.borrow());
     cfg.audio.playback_device = selected_name(&r.playback, &i.playback_names.borrow());

@@ -51,6 +51,17 @@ Na aba **Conta**, preencha:
 | Nome de exibição | Opcional: o nome que aparece para quem recebe a sua chamada. |
 | Transporte | Deixe como está, a não ser que o responsável pelo PABX peça TLS. |
 
+Ainda na aba **Conta**, em **Discagem**:
+
+| Campo | O que pôr |
+|---|---|
+| Prefixo para ligações externas | O número que o PABX pede antes de um telefone de fora (por exemplo `0`). Vazio se não pede. |
+| Dígitos dos ramais | Quantos dígitos têm os ramais da empresa (por exemplo `4`). |
+
+Com o prefixo preenchido, você não precisa digitá-lo: o programa acrescenta sozinho a todo
+número que não for ramal (inclusive 0800 e emergência). Se você digitar o prefixo por costume,
+ele não é repetido.
+
 Clique em **Salvar**. O ícone de conexão no topo da janela indica quando o ramal está
 registrado (pronto para ligar e receber).
 
@@ -88,6 +99,9 @@ se o responsável pelo PABX pedir.
 ## 5. Ligar e atender
 
 - **Ligar:** na aba **Discar**, digite o número ou ramal e tecle `Enter` (ou o botão verde).
+  Pode colar um telefone copiado de um site, como `(11) 3000-0000` ou `Tel: +55 11 3000-0000`:
+  parênteses, espaços e traços saem sozinhos (e o `+55` também, se houver prefixo). Quando o prefixo de linha externa entra,
+  aparece embaixo do campo, por exemplo, **Será discado: 0 1130000000**.
 - **Atender ou recusar:** a janela aparece e mostra os botões, mesmo se estava escondida.
   Também aparece uma notificação com **Atender** e **Recusar**.
 - **Durante a chamada**:

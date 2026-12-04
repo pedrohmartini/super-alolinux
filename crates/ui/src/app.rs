@@ -9,6 +9,7 @@ use crate::background::{self, Background, TrayEvent};
 use crate::settings::{self, Preview, SavedSettings, SettingsHandle};
 use adw::prelude::*;
 use alolinux_core::contacts::{contacts_path, Contacts};
+use alolinux_core::dialing;
 use alolinux_core::plugins::{CallFeed, PluginDirs, PluginHost, PluginInfo, PluginUpdate};
 use alolinux_core::secrets::{
     apply_saved_settings as settings_store, secret_key, SecretStore, SystemKeyring,
@@ -69,6 +70,8 @@ struct Widgets {
     account_name: gtk::Label,
     connect_button: gtk::Button,
     entry: gtk::Entry,
+    /// "Será discado: 0 1130000000", quando o prefixo de linha externa entra no número.
+    dial_hint: gtk::Label,
     dial_button: gtk::Button,
     /// Contatos que casam com o que está no campo de discagem.
     suggestions: gtk::ListBox,
@@ -584,6 +587,12 @@ impl App {
         }
         self.dial_pending.set(true);
         self.send(Command::Call(target));
+    }
+
+    fn render_dial_hint(&self) {
+        let text = dial_hint_text(&self.w.entry.text(), self.config.borrow().as_ref());
+        self.w.dial_hint.set_visible(text.is_some());
+        self.w.dial_hint.set_label(text.as_deref().unwrap_or(""));
     }
 
     fn hangup(&self) {
@@ -1113,6 +1122,7 @@ impl App {
                         *app.config.borrow_mut() = Some(saved_cfg);
                         *app.startup_error.borrow_mut() = None;
                         app.apply_autostart();
+                        app.render_dial_hint();
                         app.toast(&note);
                         app.offline.set(false);
                         app.restart_backend();
@@ -1524,6 +1534,7 @@ impl App {
             move |_| {
                 if let Some(a) = weak.upgrade() {
                     a.render_suggestions();
+                    a.render_dial_hint();
                     a.render();
                 }
             }
@@ -1844,7 +1855,38 @@ fn number_entry() -> gtk::Entry {
         .activates_default(true)
         .build();
     gtk::prelude::EditableExt::set_alignment(&entry, 0.5);
+    clean_pasted_numbers(&entry);
     entry
+}
+
+/// Ao colar um telefone formatado (`(11) 3000-0000`, `Tel: +55 16 …`), o campo fica só com os
+/// dígitos. Texto que não parece telefone (nome de contato, `sip:`) entra como veio.
+fn clean_pasted_numbers(entry: &gtk::Entry) {
+    let Some(text) = entry.delegate() else { return };
+    text.connect_insert_text(|editable, inserted, pos| {
+        // Um caractere por vez é digitação; colar (ou arrastar) insere vários de uma vez.
+        if inserted.chars().nth(1).is_none() {
+            return;
+        }
+        if let Some(clean) = dialing::clean_pasted(inserted).filter(|c| c != inserted) {
+            editable.stop_signal_emission_by_name("insert-text");
+            editable.insert_text(&clean, pos);
+        }
+    });
+}
+
+/// Texto da dica abaixo do campo de discagem: só quando o prefixo muda o número.
+/// (Ex.: `Será discado: 0 1130000000`.)
+fn dial_hint_text(target: &str, cfg: Option<&Config>) -> Option<String> {
+    let cfg = cfg?;
+    let plan = cfg.dial.plan();
+    if plan.outside_prefix.is_empty() || target.trim().is_empty() {
+        return None;
+    }
+    let clean = dialing::clean_target(target);
+    let out = dialing::outgoing_target(&clean, plan);
+    let rest = out.strip_prefix(plan.outside_prefix)?;
+    (out != clean).then(|| format!("Será discado: {} {rest}", plan.outside_prefix))
 }
 
 fn new_keypad_grid() -> gtk::Grid {
@@ -1902,6 +1944,10 @@ fn build_widgets(application: &adw::Application) -> Widgets {
         .build();
     entry.add_css_class("dial-entry");
     gtk::prelude::EditableExt::set_alignment(&entry, 0.5);
+    clean_pasted_numbers(&entry);
+    let dial_hint = gtk::Label::builder().visible(false).build();
+    dial_hint.add_css_class("dim-label");
+    dial_hint.add_css_class("caption");
     let dial_button = gtk::Button::builder()
         .icon_name("call-start-symbolic")
         .halign(gtk::Align::Center)
@@ -1976,6 +2022,7 @@ fn build_widgets(application: &adw::Application) -> Widgets {
     dial_page.append(&reg_label);
     dial_page.append(&voicemail_button);
     dial_page.append(&entry);
+    dial_page.append(&dial_hint);
     let dial_keypad = new_keypad_grid();
     dial_page.append(&dial_keypad);
     dial_page.append(&dial_button);
@@ -2278,6 +2325,7 @@ fn build_widgets(application: &adw::Application) -> Widgets {
         entry,
         dial_button,
         suggestions,
+        dial_hint,
         voicemail_button,
         avatar,
         peer,
@@ -2309,5 +2357,69 @@ fn build_widgets(application: &adw::Application) -> Widgets {
         held_box,
         keypad: call_keypad,
         dial_keypad,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{clean_pasted_numbers, dial_hint_text, number_entry};
+    use alolinux_core::Config;
+    use gtk::prelude::*;
+
+    /// Colar = inserir vários caracteres de uma vez no `GtkText` do campo. Precisa de um
+    /// display (X ou Wayland); sem ele o teste não tem como rodar e só avisa.
+    #[test]
+    fn pasting_a_formatted_phone_keeps_only_the_digits() {
+        if gtk::init().is_err() {
+            eprintln!("sem display: teste da colagem pulado");
+            return;
+        }
+        let entry = number_entry();
+        let paste = |text: &str| {
+            entry.set_text("");
+            let editable = entry.delegate().unwrap();
+            let mut pos = 0;
+            editable.insert_text(text, &mut pos);
+            entry.text().to_string()
+        };
+        assert_eq!(paste("(11) 3000-0000"), "1130000000");
+        assert_eq!(paste("Tel: +55 11 3000-0000"), "+551130000000");
+        assert_eq!(paste("Maria Souza"), "Maria Souza");
+        assert_eq!(paste("sip:2001@pbx"), "sip:2001@pbx");
+        // Colar no meio do que já foi digitado.
+        entry.set_text("0");
+        let mut pos = 1;
+        entry
+            .delegate()
+            .unwrap()
+            .insert_text("11 3000-0000", &mut pos);
+        assert_eq!(entry.text(), "01130000000");
+        // O campo principal usa a mesma ligação.
+        let main = gtk::Entry::new();
+        clean_pasted_numbers(&main);
+        main.delegate()
+            .unwrap()
+            .insert_text("(11) 3000-0000", &mut 0);
+        assert_eq!(main.text(), "1130000000");
+    }
+
+    #[test]
+    fn dial_hint_only_when_prefix_changes_the_number() {
+        let mut cfg = Config::new("pbx", "1153");
+        assert_eq!(dial_hint_text("(11) 3000-0000", Some(&cfg)), None);
+        cfg.dial.outside_prefix = "0".into();
+        assert_eq!(
+            dial_hint_text("(11) 3000-0000", Some(&cfg)).as_deref(),
+            Some("Será discado: 0 1130000000")
+        );
+        assert_eq!(
+            dial_hint_text("+551130000000", Some(&cfg)).as_deref(),
+            Some("Será discado: 0 1130000000")
+        );
+        assert_eq!(dial_hint_text("1002", Some(&cfg)), None);
+        assert_eq!(dial_hint_text("01130000000", Some(&cfg)), None);
+        assert_eq!(dial_hint_text("Maria", Some(&cfg)), None);
+        assert_eq!(dial_hint_text("", Some(&cfg)), None);
+        assert_eq!(dial_hint_text("30000000", None), None);
     }
 }

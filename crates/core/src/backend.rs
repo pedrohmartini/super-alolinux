@@ -394,7 +394,11 @@ fn run_command(session: &Session, cmd: Command, on_event: &impl Fn(BackendEvent)
     };
     match cmd {
         Command::Call(target) => match session.call(&target) {
-            Ok(call_id) => on_event(BackendEvent::CallPlaced { call_id, target }),
+            // Histórico e tela ficam com o número limpo, sem o prefixo de linha externa.
+            Ok(call_id) => on_event(BackendEvent::CallPlaced {
+                call_id,
+                target: crate::dialing::clean_target(&target),
+            }),
             Err(e) => err("Não foi possível ligar", e),
         },
         Command::Answer(id) => {

@@ -4,6 +4,7 @@ pub mod backend;
 pub mod call_model;
 pub mod config;
 pub mod contacts;
+pub mod dialing;
 pub mod eventlog;
 pub mod plugins;
 pub mod quality;

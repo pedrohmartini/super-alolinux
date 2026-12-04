@@ -217,6 +217,41 @@ impl Default for UiSection {
     }
 }
 
+/// Regras de discagem (prefixo para sair do PBX).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DialSection {
+    /// Prefixo de linha externa (ex.: `"0"`), acrescentado aos números que não são ramal.
+    /// Vazio = desligado.
+    #[serde(default)]
+    pub outside_prefix: String,
+    /// Quantidade de dígitos dos ramais: números com exatamente esse tamanho não levam prefixo.
+    #[serde(default = "default_extension_digits")]
+    pub extension_digits: u8,
+}
+
+fn default_extension_digits() -> u8 {
+    4
+}
+
+impl Default for DialSection {
+    fn default() -> Self {
+        DialSection {
+            outside_prefix: String::new(),
+            extension_digits: default_extension_digits(),
+        }
+    }
+}
+
+impl DialSection {
+    pub fn plan(&self) -> crate::dialing::DialPlan<'_> {
+        crate::dialing::DialPlan {
+            outside_prefix: self.outside_prefix.trim(),
+            extension_digits: usize::from(self.extension_digits),
+        }
+    }
+}
+
 fn default_codecs() -> Vec<String> {
     ["opus", "G722", "PCMA", "PCMU"]
         .iter()
@@ -236,6 +271,8 @@ pub struct Config {
     pub audio: AudioSection,
     #[serde(default)]
     pub network: NetworkSection,
+    #[serde(default)]
+    pub dial: DialSection,
     #[serde(default)]
     pub ui: UiSection,
 }
@@ -296,6 +333,13 @@ keepalive_secs = 15
 # tls_verify = true
 # tls_ca_file = "/etc/ssl/certs/ca-da-empresa.pem"
 
+# Discagem: prefixo para ligar para fora (ex.: "0" quando o PBX pede 0 antes do número).
+# Ramais (números com exatamente `extension_digits` dígitos), códigos *xx e usuários SIP
+# não recebem o prefixo; se o número já vier com ele, não é repetido.
+# [dial]
+# outside_prefix = "0"
+# extension_digits = 4
+
 # Só a interface gráfica usa esta seção.
 # [ui]
 # background = true    # fechar a janela esconde o aplicativo (segue recebendo chamadas)
@@ -351,6 +395,13 @@ impl Config {
                  e só estão protegidas dentro do TLS)",
             );
         }
+        let prefix = self.dial.outside_prefix.trim();
+        if prefix.len() > 4 || !prefix.bytes().all(|b| b.is_ascii_digit()) {
+            return bad("dial.outside_prefix deve ter de 0 a 4 dígitos");
+        }
+        if !(1..=10).contains(&self.dial.extension_digits) {
+            return bad("dial.extension_digits deve estar entre 1 e 10");
+        }
         if let Some(ca) = self.network.tls_ca_file.as_deref().map(str::trim) {
             if !ca.is_empty() && !Path::new(ca).is_file() {
                 return Err(ConfigError::Invalid(format!(
@@ -375,6 +426,7 @@ impl Config {
             },
             audio: AudioSection::default(),
             network: NetworkSection::default(),
+            dial: DialSection::default(),
             ui: UiSection::default(),
         }
     }
@@ -425,7 +477,13 @@ impl Config {
             })
     }
 
-    /// Converte um destino digitado (ramal ou URI) em URI SIP.
+    /// URI de uma chamada de saída (ou transferência): limpa a formatação do número e acrescenta
+    /// o prefixo de linha externa conforme `[dial]`.
+    pub fn outgoing_uri(&self, target: &str) -> Result<String, ConfigError> {
+        self.dial_uri(&crate::dialing::outgoing_target(target, self.dial.plan()))
+    }
+
+    /// Converte um destino digitado (ramal ou URI) em URI SIP, sem prefixo (usado também no BLF).
     pub fn dial_uri(&self, target: &str) -> Result<String, ConfigError> {
         let t = target.trim();
         if t.is_empty() {
@@ -676,5 +734,34 @@ mod tests {
         assert!(c.dial_uri("").is_err());
         assert!(c.dial_uri("10 02").is_err());
         assert!(c.dial_uri("1002>;x=y").is_err());
+    }
+
+    #[test]
+    fn outgoing_uri_cleans_and_prefixes() {
+        let c = Config::parse("[account]\nserver=\"pbx\"\nusername=\"1001\"").unwrap();
+        assert_eq!(c.dial, DialSection::default());
+        assert_eq!(
+            c.outgoing_uri("(11) 3000-0000").unwrap(),
+            "sip:1130000000@pbx"
+        );
+        let c = Config::parse(
+            "[account]\nserver=\"pbx\"\nusername=\"1001\"\n[dial]\noutside_prefix=\"0\"",
+        )
+        .unwrap();
+        assert_eq!(
+            c.outgoing_uri("(11) 3000-0000").unwrap(),
+            "sip:01130000000@pbx"
+        );
+        assert_eq!(c.outgoing_uri("1002").unwrap(), "sip:1002@pbx");
+        assert_eq!(c.dial_uri("1130000000").unwrap(), "sip:1130000000@pbx");
+    }
+
+    #[test]
+    fn dial_section_validation() {
+        let base = "[account]\nserver=\"pbx\"\nusername=\"1001\"\n[dial]\n";
+        assert!(Config::parse(&format!("{base}outside_prefix=\"x\"")).is_err());
+        assert!(Config::parse(&format!("{base}outside_prefix=\"00000\"")).is_err());
+        assert!(Config::parse(&format!("{base}extension_digits=0")).is_err());
+        assert!(Config::parse(&format!("{base}outside_prefix=\"00\"\nextension_digits=3")).is_ok());
     }
 }

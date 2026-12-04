@@ -44,12 +44,13 @@ fn reset_asterisk() {
     std::thread::sleep(Duration::from_millis(800));
 }
 
-/// Ajustes de rede de um teste: servidor, linhas extras de `[account]` e de `[network]`.
+/// Ajustes de um teste: servidor e linhas extras de `[account]`, `[network]` e `[dial]`.
 #[derive(Default)]
 struct Extra<'a> {
     server: Option<&'a str>,
     account: &'a str,
     network: &'a str,
+    dial: &'a str,
 }
 
 fn config_file_ex(name: &str, codecs: &str, extra: &Extra) -> PathBuf {
@@ -69,8 +70,8 @@ fn config_file_ex(name: &str, codecs: &str, extra: &Extra) -> PathBuf {
         &path,
         format!(
             "codecs = [{codecs_toml}]\n[account]\nserver = \"{server}\"\nusername = \"{name}\"\n{}\n\
-             [network]\n{}\n",
-            extra.account, extra.network
+             [network]\n{}\n[dial]\n{}\n",
+            extra.account, extra.network, extra.dial
         ),
     )
     .unwrap();
@@ -179,6 +180,45 @@ fn echo_call_has_rtp_both_ways() {
         "rx_pkts={rx} (o eco devolveu o áudio?)\n{}",
         r.stdout
     );
+}
+
+/// Número colado com formatação + prefixo de linha externa: o Asterisk recebe `0` + dígitos,
+/// e o ramal (4 dígitos) segue sem prefixo.
+#[test]
+#[ignore = "requer o Asterisk de teste (docker compose up)"]
+fn outside_prefix_and_cleanup_reach_the_server() {
+    let _g = serial();
+    reset_asterisk();
+    let extra = Extra {
+        dial: "outside_prefix = \"0\"\nextension_digits = 4",
+        ..Extra::default()
+    };
+    for (typed, expected) in [
+        ("(11) 3000-0000", "01130000000"),
+        ("+55 11 3000-0000", "01130000000"),
+        ("011999992222", "011999992222"),
+        ("0800 123 4567", "008001234567"),
+    ] {
+        let mut child = command_ex(
+            "1001",
+            "teste1001",
+            "PCMU",
+            &extra,
+            &["--call", typed, "--duration", "4"],
+        )
+        .spawn()
+        .unwrap();
+        let rx = lines_of(&mut child);
+        let mut log = String::new();
+        wait_for(&rx, &mut log, "estado: CONFIRMED", 20);
+        let ch = channels("alolinux-asterisk");
+        let _ = Proc(child);
+        assert!(
+            ch.lines().any(|l| l.contains(&format!("!{expected}!"))),
+            "{typed:?} deveria chegar como {expected}; canais:\n{ch}\n{log}"
+        );
+        reset_asterisk();
+    }
 }
 
 /// Liga 1001 → 1002 permitindo só `codec` nos dois lados e confere o codec negociado.
@@ -699,6 +739,7 @@ fn tls_with_trusted_ca_registers_and_calls() {
         server: Some("127.0.0.1"),
         account: "transport = \"tls\"",
         network: &net,
+        ..Default::default()
     }));
 }
 
@@ -724,6 +765,7 @@ fn tls_rejects_certificate_for_another_name() {
         server: Some("127.0.0.1:5062"),
         account: "transport = \"tls\"",
         network: &net,
+        ..Default::default()
     }));
 }
 
@@ -735,6 +777,7 @@ fn tls_verification_can_be_turned_off() {
         server: Some("127.0.0.1"),
         account: "transport = \"tls\"",
         network: "tls_verify = false",
+        ..Default::default()
     }));
 }
 
@@ -760,6 +803,7 @@ fn srtp_call(ext: &str, password: &str, srtp: &str, dest: &str) -> Run {
             server: Some("127.0.0.1"),
             account: &account,
             network: &net,
+            ..Default::default()
         },
         &["--call", dest, "--duration", "3"],
     )
@@ -789,6 +833,7 @@ fn srtp_between_two_encrypted_extensions() {
         server: Some("127.0.0.1"),
         account,
         network: &net,
+        ..Default::default()
     };
     let mut callee = command_ex(
         "1102",

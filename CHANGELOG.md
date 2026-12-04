@@ -4,6 +4,17 @@ Versionamento [SemVer](https://semver.org/lang/pt-BR/) com `0.`: **MINOR** para 
 nova, **PATCH** para correção e ajuste de texto/layout. A versão fica no `Cargo.toml`; cada
 release ganha a tag `vX.Y.Z` (veja `empacotamento/bump-versao.sh`).
 
+## [0.6.0] — 2026-12-04
+
+- Telefone colado no campo de discagem (de um site, por exemplo) fica só com os dígitos:
+  `(11) 3000-0000` vira `1130000000`, e `Tel: +55 11 3000-0000` também é aproveitado. Vale
+  também para o que for digitado com parênteses, espaços ou traços, nas transferências e na CLI.
+- Prefixo para ligações externas (Configurações → Conta → Discagem, ou `[dial]` no
+  `config.toml`): com `0`, o programa acrescenta o prefixo a todo número que não for ramal
+  (ramal = exatamente 4 dígitos, configurável), inclusive 0800 e emergência. Se o prefixo
+  já foi digitado por costume, não é repetido; o `+55` sai sozinho. Embaixo do campo aparece
+  "Será discado: 0 …". O histórico e os contatos continuam com o número sem prefixo.
+
 ## [0.5.1] — 2026-12-03
 
 - Sobre: o diálogo mostra o logo do programa acima do nome.
