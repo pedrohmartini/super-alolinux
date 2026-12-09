@@ -3,7 +3,6 @@
 Softphone SIP para Linux, escrito em Rust, para uso interno da empresa com um servidor **FreePBX** (Asterisk + chan_pjsip). Uso interno, sem fins comerciais.
 
 Repositório: `git@github.com:pedrohmartini/super-alolinux.git`
-Roteiro de desenvolvimento: [ROTEIRO.md](ROTEIRO.md) — leia antes de começar qualquer tarefa e atualize os checkboxes ao concluir etapas.
 
 ## Decisões já tomadas (não rediscutir sem pedido do usuário)
 
@@ -26,7 +25,6 @@ super-alolinux/
 │  ├─ cli/         # pacote `alolinux-cli`, binário de linha de comando (fase 2)
 │  └─ ui/          # pacote `alolinux-ui`, binário `super-alolinux` (GTK4 + libadwaita)
 ├─ docker/         # Asterisk de teste (docker-compose, pjsip.conf)
-├─ ROTEIRO.md
 └─ CLAUDE.md
 ```
 
@@ -37,7 +35,7 @@ super-alolinux/
 - **Plugins** (`core::plugins`, [docs/PLUGINS.md](docs/PLUGINS.md)): processos separados que só recebem eventos em JSON; nunca carregar `.so` no programa nem enviar senha. Campo novo no protocolo é compatível; remover ou mudar o sentido de um exige subir `PROTOCOL_VERSION`.
 - `alolinux-core` é a API que CLI e GTK usam: `Session` (síncrona), `Backend` (thread + canais, para a GUI) e `CallModel` (estado puro, testável). A GUI só desenha o `CallModel`; lógica de estado não vai para os widgets.
 - GTK: versões mínimas das distros-alvo (Ubuntu 24.04: GTK 4.14, libadwaita 1.5) → crates `gtk4 0.10` (`v4_14`) e `libadwaita 0.8` (`v1_5`); não usar API mais nova.
-- **Nunca bloqueie a thread da interface** (GTK): chaveiro/Secret Service, D-Bus, DNS, disco e o pjsua podem demorar dezenas de segundos. Use thread própria + canal (`async_channel`) e um limite de tempo. (Isso já congelou a janela uma vez: ver ROTEIRO, Fase 4.)
+- **Nunca bloqueie a thread da interface** (GTK): chaveiro/Secret Service, D-Bus, DNS, disco e o pjsua podem demorar dezenas de segundos. Use thread própria + canal (`async_channel`) e um limite de tempo. (Isso já congelou a janela uma vez.)
 - **Segundo plano:** `ui.background` (padrão ligado) faz fechar a janela só escondê-la; sair de verdade é `app.quit` (menu, Ctrl+Q, bandeja). A bandeja (`ksni`) fica em `ui/src/background.rs`, em thread própria, e só devolve `TrayEvent` por canal. A lista "Aplicativos em segundo plano" do GNOME só mostra Flatpak (testado): não depender do portal Background.
 - Senha: busca `config.toml` → `ALOLINUX_PASSWORD` → chaveiro; `ALOLINUX_KEYRING=off` desliga o chaveiro (usado em testes automáticos).
 - Nunca use `pkill -f <padrão>` em comandos de teste: ele casa com a própria linha de comando do shell. Use `pkill -x <nome>`.
@@ -73,7 +71,7 @@ Dependências de sistema (Debian/Ubuntu): `build-essential pkg-config libclang-d
 ## Convenções
 
 - `cargo fmt` e `clippy` limpos antes de cada commit.
-- Commits pequenos, uma etapa do roteiro por vez.
+- Commits pequenos, uma mudança por vez.
 - Nunca fazer `git push` sem o usuário pedir.
 - Rust mínimo **1.85** (`rust-version` no workspace; exigido por `toml` e dependências). O `rustc` dos repositórios do Ubuntu 24.04 é mais antigo: instalar o Rust pelo rustup. Edição 2021.
 - O pacote `asterisk` não existe no Debian 12/13; a imagem de teste usa `ubuntu:24.04` (Asterisk 20.6; Opus passa direto entre ramais, sem transcodificar). Ainda falta validar contra o FreePBX real.

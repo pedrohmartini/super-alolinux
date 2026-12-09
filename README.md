@@ -3,7 +3,7 @@
 Softphone SIP para Linux, escrito em Rust, para uso interno com servidor **FreePBX**.
 Usa o **PJSIP** (pjsua) via FFI para SIP, RTP, codecs e áudio (ALSA; dispositivos diretos ou via PulseAudio/PipeWire).
 
-> Em desenvolvimento. Veja o andamento em [ROTEIRO.md](ROTEIRO.md).
+> Em desenvolvimento. Projeto feito para uso interno: o código é público, mas **não há suporte** nem garantia de funcionamento.
 >
 > **Para quem vai usar:** [guia de instalação e uso](docs/GUIA-DO-USUARIO.md).
 
