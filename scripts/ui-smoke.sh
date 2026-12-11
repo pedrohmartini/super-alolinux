@@ -75,9 +75,10 @@ click 317 415; sleep 1                            # REC: para
 check "gravação salva (WAV com áudio)" bash -c "test \$(stat -c %s '$TMP'/recordings/*_1002.wav) -gt 30000"
 click 239 415; sleep 0.5; shot 03-keypad          # abre o teclado
 click 199 539; click 126 613; click 274 687       # 5 7 #
+xdotool type --delay 300 '19*'                    # teclado físico
 sleep 1
 digits=$(grep -o 'DTMF recebido: .' "$TMP/callee.log" | sed 's/DTMF recebido: //' | tr -d '\n')
-check "1002 recebeu os tons 57# (recebeu: '$digits')" test "$digits" = "57#"
+check "1002 recebeu os tons 57#19* (recebeu: '$digits')" test "$digits" = "57#19*"
 click 200 387                                     # desligar (layout com teclado aberto)
 check "1002 viu o desligamento" wait_for "$TMP/callee.log" "DISCONNECTED" 10
 sleep 1; shot 04-after-hangup
@@ -116,7 +117,7 @@ check "chamada recusada registrada" grep -q 'outcome = "rejected"' "$H"
 L="$TMP/data/eventos.log"
 check "registro de eventos criado (0600)" test "$(stat -c %a "$L" 2>/dev/null)" = "600"
 check "registro anotou o registro SIP e a conversa" bash -c "grep -q 'Ramal registrado: 200' '$L' && grep -q 'Conversa iniciada' '$L'"
-check "registro sem a senha nem os tons" bash -c "! grep -qE 'teste1001|57#' '$L'"
+check "registro sem a senha nem os tons" bash -c "! grep -qE 'teste1001|57#|19[*]' '$L'"
 
 echo "== E) chamada em espera: atender a segunda coloca a primeira em espera; retomar troca"
 GDK_BACKEND=x11 GSK_RENDERER=cairo LIBGL_ALWAYS_SOFTWARE=1 ALOLINUX_PASSWORD=teste1001 \

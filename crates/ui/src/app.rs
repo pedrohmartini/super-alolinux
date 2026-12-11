@@ -931,6 +931,38 @@ impl App {
         });
     }
 
+    /// Tecla digitada na tela de chamada: aperta o botão correspondente do teclado DTMF.
+    /// Retorna `false` se a tecla não é para a chamada (e segue o caminho normal).
+    fn type_dtmf(&self, key: char) -> bool {
+        let Some(index) = keypad_index(key) else {
+            return false;
+        };
+        let in_call = self.w.stack.visible_child_name().as_deref() == Some("call")
+            && self.w.window.visible_dialog().is_none()
+            && self
+                .model
+                .borrow()
+                .current()
+                .is_some_and(|c| c.can_send_dtmf());
+        // Num campo de texto, a tecla é texto.
+        let typing =
+            gtk::prelude::GtkWindowExt::focus(&self.w.window).is_some_and(|f| f.is::<gtk::Text>());
+        if !in_call || typing {
+            return false;
+        }
+        // Abre o teclado, para se ver o que foi digitado.
+        self.w.keypad_button.set_active(true);
+        let (column, row) = ((index % 3) as i32, (index / 3) as i32);
+        if let Some(button) = self.w.keypad.child_at(column, row) {
+            button.set_state_flags(gtk::StateFlags::ACTIVE, false);
+            glib::timeout_add_local_once(Duration::from_millis(150), move || {
+                button.unset_state_flags(gtk::StateFlags::ACTIVE);
+            });
+        }
+        self.press_digit(key);
+        true
+    }
+
     fn press_digit(&self, digit: char) {
         let call_id = self
             .model
@@ -1663,6 +1695,22 @@ impl App {
             self.app.add_action(&action);
         }
 
+        // Teclado físico durante a chamada. Na fase de captura, para valer com o foco em
+        // qualquer botão da tela.
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(self);
+        keys.connect_key_pressed(move |_, key, _, modifiers| {
+            let shortcut = modifiers.intersects(
+                gtk::gdk::ModifierType::CONTROL_MASK | gtk::gdk::ModifierType::ALT_MASK,
+            );
+            match (weak.upgrade(), key.to_unicode()) {
+                (Some(a), Some(c)) if !shortcut && a.type_dtmf(c) => glib::Propagation::Stop,
+                _ => glib::Propagation::Proceed,
+            }
+        });
+        w.window.add_controller(keys);
+
         for grid in [&w.dial_keypad, &w.keypad] {
             let weak = Rc::downgrade(self);
             fill_keypad(grid, move |d| {
@@ -1888,6 +1936,11 @@ fn dial_hint_text(target: &str, cfg: Option<&Config>) -> Option<String> {
     let out = dialing::outgoing_target(&clean, plan);
     let rest = out.strip_prefix(plan.outside_prefix)?;
     (out != clean).then(|| format!("Será discado: {} {rest}", plan.outside_prefix))
+}
+
+/// Posição da tecla no teclado do programa (`None` se ele não a tem).
+fn keypad_index(key: char) -> Option<usize> {
+    KEYS.iter().position(|k| k.chars().eq([key]))
 }
 
 fn new_keypad_grid() -> gtk::Grid {

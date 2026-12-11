@@ -4,6 +4,14 @@ Versionamento [SemVer](https://semver.org/lang/pt-BR/) com `0.`: **MINOR** para 
 nova, **PATCH** para correção e ajuste de texto/layout. A versão fica no `Cargo.toml`; cada
 release ganha a tag `vX.Y.Z` (veja `empacotamento/bump-versao.sh`).
 
+## [0.6.1] — 2026-12-11
+
+- Durante a chamada, dá para digitar os tons pelo teclado do computador (`0`–`9`, `*` e `#`,
+  inclusive no teclado numérico): o botão correspondente é acionado na tela.
+- O teclado da chamada é liberado assim que o servidor começa a falar, mesmo antes de a
+  ligação ser atendida. Resolve a URA que pede um código ou `#` para completar a ligação
+  enquanto a tela ainda mostra "Tocando…".
+
 ## [0.6.0] — 2026-12-04
 
 - Telefone colado no campo de discagem (de um site, por exemplo) fica só com os dígitos:
