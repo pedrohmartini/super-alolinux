@@ -53,6 +53,8 @@ pub struct CallInfo {
     pub on_hold: bool,
     /// O outro lado nos colocou em espera.
     pub remote_hold: bool,
+    /// O servidor abriu o áudio antes de atender (URA ou gravação em "early media").
+    pub early_media: bool,
 }
 
 impl CallInfo {
@@ -63,6 +65,15 @@ impl CallInfo {
 
     pub fn is_connected(&self) -> bool {
         self.state == CallState::Confirmed
+    }
+
+    /// Se o teclado (DTMF) vale: em conversa, ou em chamada nossa em que o servidor já
+    /// abriu o áudio e pode estar pedindo uma opção antes de atender.
+    pub fn can_send_dtmf(&self) -> bool {
+        self.is_connected()
+            || (self.direction == Direction::Outgoing
+                && self.early_media
+                && self.state != CallState::Disconnected)
     }
 
     pub fn elapsed(&self, now: Instant) -> Option<Duration> {
@@ -264,6 +275,7 @@ impl CallModel {
             connected_at: None,
             on_hold: false,
             remote_hold: false,
+            early_media: false,
         }
     }
 
@@ -419,6 +431,7 @@ impl CallModel {
                         MediaStatus::LocalHold => c.on_hold = true,
                         MediaStatus::RemoteHold => c.remote_hold = true,
                         MediaStatus::Active => {
+                            c.early_media |= c.connected_at.is_none();
                             c.on_hold = false;
                             c.remote_hold = false;
                         }
@@ -985,6 +998,30 @@ mod tests {
         assert_eq!(m.held().count(), 0); // continua em foco: nós não seguramos
         m.apply(&media(1, MediaStatus::Active), t0);
         assert!(call_state_text(m.current().unwrap(), t0).starts_with("Em chamada"));
+    }
+
+    #[test]
+    fn keypad_works_when_the_server_talks_before_answering() {
+        let t0 = Instant::now();
+        let mut m = CallModel::new();
+        m.apply(&state(1, CallState::Calling, 0, ""), t0);
+        m.apply(&state(1, CallState::Early, 180, "Ringing"), t0);
+        assert!(!m.current().unwrap().can_send_dtmf()); // sem áudio ainda
+        m.apply(&media(1, MediaStatus::Active), t0);
+        m.apply(&state(1, CallState::Early, 183, "Session Progress"), t0);
+        assert!(m.current().unwrap().can_send_dtmf());
+        assert!(!m.current().unwrap().is_connected());
+        m.apply(&state(1, CallState::Confirmed, 200, "OK"), t0);
+        assert!(m.current().unwrap().can_send_dtmf());
+    }
+
+    #[test]
+    fn keypad_stays_off_for_an_unanswered_incoming_call() {
+        let t0 = Instant::now();
+        let mut m = CallModel::new();
+        m.apply(&incoming(1, "<sip:1002@pbx>"), t0);
+        m.apply(&media(1, MediaStatus::Active), t0);
+        assert!(!m.current().unwrap().can_send_dtmf());
     }
 
     #[test]

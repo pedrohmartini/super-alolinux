@@ -150,6 +150,7 @@ impl CallFeed {
                         connected_at: None,
                         on_hold: false,
                         remote_hold: false,
+                        early_media: false,
                     };
                     let t = self.start(&info, extension, when);
                     events.push(PluginEvent::CallStarted(t.data.clone()));

@@ -460,6 +460,24 @@ impl Cli {
     }
 }
 
+#[test]
+#[ignore = "requer o Asterisk de teste (docker compose up)"]
+fn dtmf_before_answer_completes_the_call() {
+    let _g = serial();
+    let mut caller = Cli::start("1001", "teste1001", &[]);
+    caller.wait("registrado", 20);
+    caller.say("ligar 602");
+    caller.wait("estado: EARLY", 20);
+    // A URA só atende depois de receber o '#'.
+    std::thread::sleep(Duration::from_secs(2));
+    caller.drain(0);
+    assert!(!caller.log.contains("estado: CONFIRMED"), "{}", caller.log);
+    caller.say("dtmf #");
+    caller.wait("estado: CONFIRMED", 10);
+    caller.say("desligar");
+    caller.wait("estado: DISCONNECTED", 10);
+}
+
 fn channels(asterisk: &str) -> String {
     let out = Command::new("docker")
         .args([

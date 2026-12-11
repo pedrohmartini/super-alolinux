@@ -936,7 +936,7 @@ impl App {
             .model
             .borrow()
             .current()
-            .filter(|c| c.is_connected())
+            .filter(|c| c.can_send_dtmf())
             .map(|c| c.id);
         match call_id {
             Some(id) => self.send(Command::Dtmf(id, digit.to_string())),
@@ -1395,7 +1395,8 @@ impl App {
                 w.incoming_controls.set_visible(ringing);
                 w.in_call_controls.set_visible(!ringing);
                 w.levels.set_visible(!ringing);
-                w.keypad_button.set_sensitive(connected);
+                let keypad = c.can_send_dtmf();
+                w.keypad_button.set_sensitive(keypad);
                 w.mute_button.set_sensitive(connected);
                 w.hold_button.set_sensitive(connected);
                 w.record_button.set_sensitive(connected);
@@ -1412,7 +1413,7 @@ impl App {
                 if w.mute_button.is_active() != muted {
                     w.mute_button.set_active(muted);
                 }
-                if !connected {
+                if !keypad {
                     w.keypad_button.set_active(false);
                 }
                 w.keypad.set_visible(w.keypad_button.is_active());
