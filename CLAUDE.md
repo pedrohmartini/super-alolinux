@@ -8,7 +8,7 @@ Repositório: `git@github.com:pedrohmartini/super-alolinux.git`
 
 - **Pilha SIP:** PJSIP (pjproject, API `pjsua`) via **FFI**, compilado **a partir do código-fonte** pelo `build.rs` do crate `-sys`. Não usar Rust puro para SIP/RTP.
 - **Licença:** GPL-2.0-or-later (exigência do PJSIP).
-- **Interface:** CLI na fase 2, **GTK4** (`gtk4-rs`) na fase 4.
+- **Interface:** CLI e **GTK4** (`gtk4-rs` + libadwaita).
 - **Áudio:** o pjproject 2.18 só tem backend **ALSA** no Linux (não existe backend PulseAudio nativo). "ALSA × Pulse" = escolha do **dispositivo ALSA**: `hw:`/`plughw:` (direto no hardware) ou `default`/`pulse`/`pipewire` (via servidor de som). O usuário tem melhor supressão de ruído com ALSA direto no Linphone, então a seleção de dispositivo é de primeira classe. Com PipeWire, cada aparelho (alto-falante interno, fone USB) também entra na lista como `pipewire:NODE=<node.name>` (lido do `pw-dump` em `pjsua/src/pipewire.rs` e registrado com `pjmedia_aud_alsa_set_devices`, depois dos nomes ALSA de sempre, para não mudar o "padrão do sistema"); por isso `PJMEDIA_AUD_DEV_INFO_NAME_LEN` é 256 no `config_site.h`.
 - **Servidor de teste:** Asterisk + PJSIP em Docker (dia a dia) e FreePBX real em VM KVM/QEMU (validação final).
 - **Plataformas-alvo:** Ubuntu 24.04 e 26.04, Linux Mint 22, Debian 13 e testing. Não usar nada que exija toolchain/libs mais novas do que as disponíveis nelas sem checar.
@@ -22,7 +22,7 @@ super-alolinux/
 │  ├─ pjsua-sys/   # build.rs (baixa/compila pjproject) + bindgen; só FFI bruto
 │  ├─ pjsua/       # wrapper seguro: Endpoint, Account, Call, eventos
 │  ├─ core/        # pacote `alolinux-core` (não usar o nome `core`, conflita com a std): estado, config TOML, eventos
-│  ├─ cli/         # pacote `alolinux-cli`, binário de linha de comando (fase 2)
+│  ├─ cli/         # pacote `alolinux-cli`, binário de linha de comando
 │  └─ ui/          # pacote `alolinux-ui`, binário `super-alolinux` (GTK4 + libadwaita)
 ├─ docker/         # Asterisk de teste (docker-compose, pjsip.conf)
 └─ CLAUDE.md
@@ -41,7 +41,7 @@ super-alolinux/
 - Nunca use `pkill -f <padrão>` em comandos de teste: ele casa com a própria linha de comando do shell. Use `pkill -x <nome>`.
 - eles não falam com `pjsua-sys`.
 - Todo `unsafe` fica em `pjsua-sys`/`pjsua`. `core`, `cli` e `ui` usam só a API segura.
-- Senhas de ramal **nunca** vão para logs, commits ou arquivos de exemplo. Config de exemplo usa valores fictícios; credenciais reais ficam fora do git (usar o keyring do sistema quando chegar a fase de GUI).
+- Senhas de ramal **nunca** vão para logs, commits ou arquivos de exemplo. Config de exemplo usa valores fictícios; credenciais reais ficam fora do git (usar o keyring do sistema).
 
 ## Comandos
 
@@ -74,6 +74,6 @@ Dependências de sistema (Debian/Ubuntu): `build-essential pkg-config libclang-d
 - Commits pequenos, uma mudança por vez.
 - Nunca fazer `git push` sem o usuário pedir.
 - Rust mínimo **1.85** (`rust-version` no workspace; exigido por `toml` e dependências). O `rustc` dos repositórios do Ubuntu 24.04 é mais antigo: instalar o Rust pelo rustup. Edição 2021.
-- O pacote `asterisk` não existe no Debian 12/13; a imagem de teste usa `ubuntu:24.04` (Asterisk 20.6; Opus passa direto entre ramais, sem transcodificar). Ainda falta validar contra o FreePBX real.
+- O pacote `asterisk` não existe no Debian 12/13; a imagem de teste usa `ubuntu:24.04` (Asterisk 20.6; Opus passa direto entre ramais, sem transcodificar). Validado em parte contra um FreePBX 17 real (UDP: registro, chamadas, transferência, BLF, caixa postal); TCP/TLS/SRTP e reconexão com o FreePBX reiniciando não foram testados nele.
 - Testar contra o Asterisk de teste antes de dizer que uma etapa de chamada funciona; se não foi possível testar, dizer isso explicitamente.
 - RTP no Docker: usar `network_mode: host` (ou o range 10000-20000/udp) para evitar problemas de NAT.

@@ -107,7 +107,8 @@ se o responsável pelo PABX pedir.
 - **Durante a chamada**:
   - silenciar o microfone;
   - **colocar em espera**;
-  - **teclado**, para os menus de atendimento ("digite 1…");
+  - **teclado**, para os menus de atendimento ("digite 1…"); também dá para digitar os tons
+    no teclado do computador (`0`–`9`, `*` e `#`, inclusive no numérico);
   - **REC**, para gravar;
   - **transferir**;
   - **desligar**.

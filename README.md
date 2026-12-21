@@ -25,6 +25,10 @@ export ALOLINUX_PASSWORD='senha-do-ramal'
 ```
 Digite o número (ou use o teclado) e `Enter`. Na primeira execução a tela de **Configurações** abre sozinha (depois: menu ☰ ou `Ctrl+,`): preencha servidor, ramal e senha e clique em Salvar. A senha vai para o chaveiro do sistema (GNOME Keyring); sem chaveiro, ela fica no `config.toml` com permissão 600. `ALOLINUX_KEYRING=off` desliga o chaveiro.
 
+### Discagem
+
+Telefones colados com formatação (`(11) 3000-0000`, `Tel: +55 11 …`) ficam só com os dígitos. Se o PABX exige um prefixo para ligações externas, configure `[dial] outside_prefix` (ou Configurações → Conta → Discagem): o programa o acrescenta a todo número que não for ramal e mostra "Será discado: …" embaixo do campo. Durante a chamada, os tons DTMF também podem ser digitados no teclado do computador.
+
 ### Registro de eventos
 
 Menu → "Registro de eventos" mostra o que aconteceu no registro do ramal e em cada chamada, com o código SIP e o motivo devolvidos pelo servidor. Útil quando uma ligação não completa: anote o horário e compare com o log do FreePBX (`/var/log/asterisk/full`). O arquivo fica em `~/.local/share/super-alolinux/eventos.log` (até cerca de 1 MB, mais o anterior em `eventos.log.1`). Ele contém números chamados, mas não senhas nem os tons do teclado.
